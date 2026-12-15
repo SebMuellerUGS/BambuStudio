@@ -25,6 +25,7 @@
 #include <wx/dialog.h>
 #include <wx/image.h>
 #include <boost/filesystem.hpp>
+#include <boost/nowide/convert.hpp>
 #include <boost/date_time/posix_time/posix_time.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/uuid/random_generator.hpp>
@@ -110,6 +111,15 @@ struct ImportScope {
 
 void require(bool condition, const char* message) {
     if (!condition) throw RpcError("INVALID_PARAMS", message);
+}
+
+// UTF-8 file name for Bambu's char* file writers; on Windows path::c_str() is wchar_t.
+std::string mcp_utf8_path(const std::filesystem::path& path) {
+#ifdef _WIN32
+    return boost::nowide::narrow(path.wstring());
+#else
+    return path.string();
+#endif
 }
 
 std::string text(const Json& params, const char* key) {
@@ -686,10 +696,11 @@ Json validate_slice(Plater& plater, const Json& params) {
     Json errors = Json::array(), warnings = Json::array();
     if (!plate.has_printable_instances()) errors.push_back("Selected plate has no printable instances");
     if (plater.sidebar().has_broken_mixed_filament()) errors.push_back("Native filament assignment is incomplete");
-    StringObjectException warning;
-    const auto error = plater.mcp_validate_slice(&warning);
+    std::vector<StringObjectException> native_warnings;
+    const auto error = plater.mcp_validate_slice(&native_warnings);
     if (!error.string.empty()) errors.push_back(error.string);
-    if (!warning.string.empty()) warnings.push_back(warning.string);
+    for (const auto& warning : native_warnings)
+        if (!warning.string.empty()) warnings.push_back(warning.string);
     const auto* scripts = plater.background_process().fff_print()->full_print_config().opt<ConfigOptionStrings>("post_process");
     if (scripts) for (const auto& script : scripts->values)
         if (script.find_first_not_of(" \t\r\n") != std::string::npos)

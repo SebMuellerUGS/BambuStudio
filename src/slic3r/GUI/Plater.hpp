@@ -644,7 +644,7 @@ public:
     bool has_toolpaths_to_export() const;
     void export_toolpaths_to_obj() const;
     void reslice();
-    StringObjectException mcp_validate_slice(StringObjectException* warning);
+    StringObjectException mcp_validate_slice(std::vector<StringObjectException>* warnings);
     bool mcp_start_slice(std::uint64_t run);
     void stop_helio_process();
     void feedback_helio_process(float rating, std::string commend);

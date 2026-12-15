@@ -12308,7 +12308,6 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
         if (mcp_noninteractive_import() && std::uncaught_exceptions() > mcp_exception_count) {
             q->skip_thumbnail_invalid = false;
             q->m_loading_project = false;
-            wxGetApp().preset_bundle->extruder_nozzle_stat.set_force_keep_flag(false);
         }
     });
     std::vector<size_t> empty_result;
@@ -25057,7 +25056,6 @@ int Plater::load_project(wxString const &filename2,
         if (mcp_noninteractive_import()) {
             m_loading_project = mcp_loading_before;
             skip_thumbnail_invalid = mcp_thumbnails_before;
-            wxGetApp().preset_bundle->extruder_nozzle_stat.set_force_keep_flag(false);
         }
     });
     // The project path is rendered into the home page recent-file list as raw HTML, so quotes or
@@ -29012,11 +29010,11 @@ void plater_save_post_process_script_choice(bool skip)
 } // namespace
 
 //BBS: add multiple plate reslice logic
-StringObjectException Plater::mcp_validate_slice(StringObjectException* warning)
+StringObjectException Plater::mcp_validate_slice(std::vector<StringObjectException>* warnings)
 {
     p->background_process_timer.Stop();
     p->update_background_process(true, true, true);
-    return p->background_process.validate(warning);
+    return p->background_process.validate(warnings);
 }
 
 bool Plater::mcp_start_slice(std::uint64_t run)
