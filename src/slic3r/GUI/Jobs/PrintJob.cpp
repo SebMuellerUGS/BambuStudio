@@ -1,4 +1,10 @@
 #include "PrintJob.hpp"
+#ifdef _WIN32
+#include "slic3r/GUI/BambuConnectImport.hpp"
+#include <boost/uuid/random_generator.hpp>
+#include <boost/uuid/uuid_io.hpp>
+#include <wx/msgdlg.h>
+#endif
 #include <regex>
 #include <algorithm>
 #include <chrono>
@@ -845,6 +851,35 @@ void PrintJob::process()
             this->update_status(0, msg_text);
         } else if (result == BAMBU_NETWORK_SIGNED_ERROR) {
             msg_text = PRINT_SIGNED_STR;
+#ifdef _WIN32
+            if (m_print_type == "from_normal" && !m_add_to_print_queue && !was_canceled()) {
+                // Capture an independent copy before the job releases its temporary files.
+                try {
+                    const auto dir = std::filesystem::temp_directory_path() /
+                        ("bambu-connect-" + boost::uuids::to_string(boost::uuids::random_generator()()));
+                    if (!std::filesystem::create_directory(dir))
+                        throw std::runtime_error("Cannot create Bambu Connect staging directory");
+                    const auto package = std::make_shared<ConnectImport::Package>(dir / "plate.gcode.3mf");
+                    std::filesystem::copy_file(std::filesystem::u8path(params.filename), package->file);
+                    if (std::filesystem::file_size(package->file) == 0)
+                        throw std::runtime_error("Empty print package");
+                    if (!was_canceled()) {
+                        wxGetApp().CallAfter([package, curr_plate_idx] {
+                            const auto question = _L("Signature rejected (-26). Open the sliced file in Bambu Connect? Check the plate, printer, nozzles, AMS and calibration there before starting the print.");
+                            if (wxMessageBox(question, "Bambu Connect", wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION,
+                                             wxGetApp().GetTopWindow()) != wxYES)
+                                return;
+                            if (!ConnectImport::open(package, "Plate-" + std::to_string(curr_plate_idx)))
+                                wxMessageBox(_L("Cannot open Bambu Connect. Install it or export the sliced file and open it in official Bambu Studio."),
+                                             "Bambu Connect", wxOK | wxICON_ERROR, wxGetApp().GetTopWindow());
+                        });
+                    }
+                } catch (const std::exception&) {
+                    msg_text += "\n";
+                    msg_text += _L("Could not prepare the file for Bambu Connect. Export the sliced plate manually.");
+                }
+            }
+#endif
         } else {
             msg_text = SEND_PRINT_FAILED_STR;
         }

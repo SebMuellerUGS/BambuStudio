@@ -32,9 +32,15 @@ const deadline = setTimeout(() => {
 try {
   await client.connect(transport);
   const listed = await client.listTools();
-  assert.equal(listed.tools.length, 90, 'official SDK must discover every legacy tool');
+  const names = new Set(oracle.map(tool => tool.name));
+  const legacy = listed.tools.filter(tool => names.has(tool.name));
+  assert.equal(legacy.length, oracle.length);
+  for (const name of ['printer_settings_get', 'printer_settings_update', 'preset_save', 'device_connect_import'])
+    names.add(name);
+  assert.equal(listed.tools.length, names.size);
+  assert.deepEqual(new Set(listed.tools.map(tool => tool.name)), names);
   for (let i = 0; i < oracle.length; i++) {
-    const actual = listed.tools[i];
+    const actual = legacy[i];
     const expected = oracle[i];
     assert.equal(actual.name, expected.name);
     assert.equal(actual.description, expected.description, actual.name);
@@ -44,9 +50,9 @@ try {
   const capabilities = await client.callTool({ name: 'app_get_capabilities', arguments: {} });
   assert(!capabilities.isError);
   const methods = capabilities.structuredContent?.methods;
-  assert(Array.isArray(methods) && methods.length === 90);
+  assert(Array.isArray(methods) && methods.length === names.size);
   assert.deepEqual(new Set(methods.map(method => method.replaceAll('.', '_'))),
-    new Set(oracle.map(tool => tool.name)), 'native method dispatch must cover all 90 tools');
+    names, 'native method dispatch must cover all tools');
   const model = await client.callTool({ name: 'model_list', arguments: {} });
   assert(!model.isError && Array.isArray(model.structuredContent?.objects));
   const plates = await client.callTool({ name: 'plate_list', arguments: {} });

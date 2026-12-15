@@ -3396,5 +3396,47 @@
       "idempotentHint": false,
       "openWorldHint": false
     }
+  },
+  {
+    "name": "device_connect_import",
+    "method": "device.connect.import",
+    "description": "Windows only. Open the current sliced plate in Bambu Connect for manual review and print confirmation. Does not start a print or select a printer. Requires device actions enabled. Do not retry automatically.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "plateIndex": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expectedPlateRevision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "sliceResultId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "confirm": {
+          "type": "string",
+          "const": "OPEN_BAMBU_CONNECT"
+        }
+      },
+      "required": [
+        "plateIndex",
+        "expectedPlateRevision",
+        "sliceResultId",
+        "confirm"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
   }
 ]

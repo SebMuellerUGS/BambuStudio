@@ -14,7 +14,8 @@ from pathlib import Path
 
 VERSION = "2026-07-28"
 ORACLE = json.loads((Path(__file__).parent / "legacy_tools_oracle.json").read_text(encoding="utf-8"))
-TOOLS = {item["name"] for item in ORACLE}
+LEGACY = {item["name"] for item in ORACLE}
+TOOLS = LEGACY | {"printer_settings_get", "printer_settings_update", "preset_save", "device_connect_import"}
 
 
 def check(value, message):
@@ -149,14 +150,14 @@ def valid_3mf(path):
 
 def check_contract(port, token):
     listed = request(port, token, "tools/list")["tools"]
-    check(len(listed) == 90 and {item["name"] for item in listed} == TOOLS,
+    check(len(listed) == len(TOOLS) and {item["name"] for item in listed} == TOOLS,
           "all 90 legacy names are advertised")
-    check(listed == ORACLE, "all 90 descriptions, schemas and annotations match the legacy registry")
+    check([item for item in listed if item["name"] in LEGACY] == ORACLE, "all 90 descriptions, schemas and annotations match the legacy registry")
     capabilities = tool(port, token, "app_get_capabilities")
     check(isinstance(capabilities.get("sessionId"), str) and capabilities["sessionId"],
           "native session has a stable identity")
     check({method.replace(".", "_") for method in capabilities["methods"]} == TOOLS,
-          "all 90 advertised tools have native method dispatch")
+          "all advertised tools have native method dispatch")
     features = capabilities["features"]
     check(features["securityPolicyVersion"] == 1 and not features["deviceActionsEnabled"]
           and not features["accountReadsEnabled"], "printer actions and cloud reads default off")

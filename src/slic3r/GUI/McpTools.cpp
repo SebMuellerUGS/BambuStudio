@@ -1,4 +1,5 @@
 #include "McpTools.hpp"
+#include "BambuConnectImport.hpp"
 #include "McpJobs.hpp"
 #include "McpGcodeExport.hpp"
 #include "GUI_App.hpp"
@@ -1488,7 +1489,8 @@ Json execute(Plater& plater, const std::string& method, const Json& params) {
     const auto it = handlers().find(method);
     if (it == handlers().end()) throw RpcError("UNSUPPORTED", "Method is not implemented in this native build");
     if ((method == "device.pause" || method == "device.resume" || method == "device.stop" ||
-         method == "calibration.start" || method == "device.upload.start" || method == "device.print.start") &&
+         method == "calibration.start" || method == "device.upload.start" || method == "device.print.start" ||
+         method == "device.connect.import") &&
         !device_actions_enabled())
         throw RpcError("PERMISSION_DENIED", "Printer actions are disabled; enable them in MCP Preferences");
     if ((method == "account.tasks.list" || method == "account.presets.list") && !account_reads_enabled())

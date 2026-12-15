@@ -547,6 +547,27 @@ std::map<std::string, Handler>& register_devices_handlers(std::map<std::string, 
             {"route", plan.route}, {"assignments", Json::parse(plan.native.ams_mapping2)},
             {"ready", true}, {"effect", "Mapping is used only when device.print.start submits this sliced plate"}};
     };
+    handlers["device.connect.import"] = [](Plater& plater, const Json& params) -> Json {
+#ifdef _WIN32
+        mcp_device_fields(params, {"plateIndex", "expectedPlateRevision", "sliceResultId", "confirm"});
+        require(text(params, "confirm") == "OPEN_BAMBU_CONNECT", "Confirm OPEN_BAMBU_CONNECT to import the plate");
+        auto& plate = current_slice_plate(plater, params);
+        const auto* sliced = plate.get_slice_result();
+        if (!sliced || sliced->toolpath_outside)
+            throw RpcError("UNSUPPORTED", "Import requires toolpaths inside the selected plate");
+        // Use the same single-plate export and stale-result checks as export_sliced_3mf.
+        const auto index = plater.get_partplate_list().get_curr_plate_index();
+        const auto package = std::make_shared<ConnectImport::Package>(
+            std::filesystem::path(mcp_stage_sliced_plate(plater, params, false)));
+        if (!ConnectImport::open(package, "Plate-" + std::to_string(index + 1)))
+            throw RpcError("UNAVAILABLE", "Cannot open Bambu Connect. Install it or use export_sliced_3mf and open the file in official Bambu Studio.");
+        return {{"plateIndex", index}, {"sliceResultId", params.at("sliceResultId")},
+                {"importRequested", true}, {"submittedToProvider", false}, {"physicalPrintObserved", false},
+                {"nextStep", "Check the imported plate, printer, nozzles, AMS and calibration in Bambu Connect. Confirm printing there."}};
+#else
+        throw RpcError("UNSUPPORTED", "Bambu Connect handoff requires Windows in this build");
+#endif
+    };
     handlers["device.print.start"] = [](Plater& plater, const Json& params) {
         mcp_device_fields(params, {"deviceId", "expectedPrintStatus", "plateIndex", "expectedPlateRevision", "sliceResultId", "remoteName",
             "route", "bedLeveling", "flowCalibration", "amsMapping", "confirm"});
@@ -576,6 +597,8 @@ std::map<std::string, Handler>& register_devices_handlers(std::map<std::string, 
                             Json{{"deviceId", native.dev_id}, {"submittedToProvider", true},
                                 {"physicalPrintObserved", false}, {"statusMethod", "device.get_state"}});
                         else if (code == BAMBU_NETWORK_ERR_CANCELED) external_finish(job, "cancelled");
+                        else if (code == BAMBU_NETWORK_SIGNED_ERROR)
+                            external_finish(job, "failed", "Signature rejected (-26). Use device_connect_import for manual confirmation in Bambu Connect.");
                         else external_finish(job, "failed", "Native print submission failed (code " + std::to_string(code) + ")");
                     } catch (...) { cleanup(); external_finish(job, "failed", "Native print submission failed"); }
                 });

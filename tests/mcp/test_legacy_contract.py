@@ -13,6 +13,9 @@ ORACLE = HERE / "legacy_tools_oracle.json"
 ORACLE_SHA256 = "0cac523c7f44107e1b73219904d2849bdec3967da7d060b9797995ac69dacd7f"
 
 
+EXTENSIONS = {"printer_settings_get", "printer_settings_update", "preset_save", "device_connect_import"}
+
+
 class LegacyContractTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -24,15 +27,27 @@ class LegacyContractTest(unittest.TestCase):
         self.assertEqual(len(self.expected), 90)
         self.assertEqual(len({tool["name"] for tool in self.expected}), 90)
         public = [{key: value for key, value in tool.items() if key != "method"}
-                  for tool in self.actual]
+                  for tool in self.actual if tool["name"] not in EXTENSIONS]
         self.assertEqual(public, self.expected)
 
     def test_native_methods_are_unique_and_match_public_names(self):
-        self.assertEqual(len(self.actual), 90)
+        self.assertEqual(len(self.actual), 90 + len(EXTENSIONS))
+        self.assertEqual({t["name"] for t in self.actual}, {t["name"] for t in self.expected} | EXTENSIONS)
         methods = [tool["method"] for tool in self.actual]
-        self.assertEqual(len(set(methods)), 90)
+        self.assertEqual(len(set(methods)), len(self.actual))
         for tool in self.actual:
             self.assertEqual(tool["name"], tool["method"].replace(".", "_"))
+
+    def test_connect_handoff(self):
+        tool = next(t for t in self.actual if t["name"] == "device_connect_import")
+        schema = tool["inputSchema"]
+        fields = {"plateIndex", "expectedPlateRevision", "sliceResultId", "confirm"}
+        self.assertEqual(set(schema["required"]), fields)
+        self.assertEqual(set(schema["properties"]), fields)
+        self.assertFalse(schema["additionalProperties"])
+        self.assertEqual(schema["properties"]["confirm"]["const"], "OPEN_BAMBU_CONNECT")
+        self.assertTrue(tool["annotations"]["openWorldHint"])
+        self.assertFalse(tool["annotations"]["readOnlyHint"])
 
     def test_safety_critical_public_contracts(self):
         tools = {tool["name"]: tool for tool in self.expected}
