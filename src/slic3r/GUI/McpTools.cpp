@@ -14,6 +14,7 @@
 #include "BackgroundSlicingProcess.hpp"
 #include "slic3r/Utils/NetworkAgent.hpp"
 #include "libslic3r/AppConfig.hpp"
+#include "libslic3r/Utils.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/TriangleSelector.hpp"
 #include "libslic3r/QuadricEdgeCollapse.hpp"
@@ -24,6 +25,7 @@
 #include <wx/dialog.h>
 #include <wx/image.h>
 #include <boost/filesystem.hpp>
+#include <boost/date_time/posix_time/posix_time.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
@@ -942,6 +944,7 @@ Json mcp_export_sliced_3mf(Plater& plater, const Json& params) {
 #include "McpAdvanced.inc"
 #include "McpDevices.inc"
 #include "McpPreview.inc"
+#include "McpPresets.inc"
 
 const std::map<std::string, Handler>& handlers() {
     static const std::map<std::string, Handler> methods = [] {
@@ -1435,6 +1438,7 @@ const std::map<std::string, Handler>& handlers() {
     register_advanced_handlers(methods);
     register_devices_handlers(methods);
     register_preview_handlers(methods);
+    register_presets_handlers(methods);
     return methods;
     }();
     return methods;
@@ -1479,7 +1483,7 @@ Json execute(Plater& plater, const std::string& method, const Json& params) {
     if ((method == "account.tasks.list" || method == "account.presets.list") && !account_reads_enabled())
         throw RpcError("PERMISSION_DENIED", "Cloud account reads are disabled; enable them in MCP Preferences");
     reconcile_slices(plater);
-    const bool read = method == "slice.get_state" || method == "job.get" || method == "job.cancel" || method == "app.get_state" || method == "model.list" || method == "object.inspect" || method == "geometry.faces" || method == "geometry.analyze" || method == "layers.get" || method == "plate.list" || method == "settings.get" || method == "settings.effective" || method == "printer.get_state" || method == "preset.list" || method == "preview.get_summary" || method == "preview.get_layers" || method == "preview.get_toolpaths" || method == "device.list" || method == "device.get_state" || method == "device.upload.plan" || method == "device.print.plan" || method == "ams.inventory" || method == "calibration.get_state" || method == "account.get_state" || method == "account.tasks.list" || method == "account.presets.list" || method == "preferences.get";
+    const bool read = method == "slice.get_state" || method == "job.get" || method == "job.cancel" || method == "app.get_state" || method == "model.list" || method == "object.inspect" || method == "geometry.faces" || method == "geometry.analyze" || method == "layers.get" || method == "plate.list" || method == "settings.get" || method == "printer.settings.get" || method == "settings.effective" || method == "printer.get_state" || method == "preset.list" || method == "preview.get_summary" || method == "preview.get_layers" || method == "preview.get_toolpaths" || method == "device.list" || method == "device.get_state" || method == "device.upload.plan" || method == "device.print.plan" || method == "ams.inventory" || method == "calibration.get_state" || method == "account.get_state" || method == "account.tasks.list" || method == "account.presets.list" || method == "preferences.get";
     auto* canvas = plater.get_view3D_canvas3D();
     const bool interactive_edit = canvas && (canvas->is_dragging() || canvas->get_gizmos_manager().is_in_editing_mode());
     const bool ui_job_active = std::any_of(ui_jobs.begin(), ui_jobs.end(), [](const UiJob& job) { return !job.completion_observed; });
@@ -1605,12 +1609,17 @@ bool McpTools::has_pending_native_work() {
 }
 
 namespace {
-constexpr const char* mcp_manifest =
+// Several literals: MSVC limits one string literal to 16380 bytes (see scripts/gen_mcp_manifest_inc.py).
+const char* const mcp_manifest_parts[] = {
 #include "McpToolsManifest.inc"
-;
+};
 
 const Json& catalog() {
-    static const Json tools = Json::parse(mcp_manifest);
+    static const Json tools = [] {
+        std::string manifest;
+        for (const char* part : mcp_manifest_parts) manifest += part;
+        return Json::parse(manifest);
+    }();
     return tools;
 }
 

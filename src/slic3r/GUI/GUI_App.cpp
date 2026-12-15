@@ -2800,6 +2800,9 @@ void GUI_App::init_app_config()
 #if BBL_INTERNAL_TESTING
             data_dir += BBL_INTERNAL_TESTING == 1 ? "Internal" : "Beta";
 #endif
+            // MCP build: keep settings, presets, login and cache apart from the official
+            // Bambu Studio, e.g. %APPDATA%\BambuStudioMCP next to %APPDATA%\BambuStudio.
+            data_dir += "MCP";
             //BBS create folder if not exists
             boost::filesystem::path data_dir_path(data_dir);
             boost::filesystem::path log_dir_path = data_dir_path / "log";

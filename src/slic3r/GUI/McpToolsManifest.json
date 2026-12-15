@@ -3289,5 +3289,112 @@
       "idempotentHint": false,
       "openWorldHint": false
     }
+  },
+  {
+    "name": "printer_settings_get",
+    "method": "printer.settings.get",
+    "description": "Read the edited printer preset: name, whether it is a system or user preset, unsaved changes, and native serialized values. Without keys it returns every G-code block (machine_start_gcode, machine_end_gcode, ...) and the list of writable keys.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "minItems": 1,
+          "maxItems": 200
+        }
+      },
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "printer_settings_update",
+    "method": "printer.settings.update",
+    "description": "Change settings of the edited printer preset, for example machine_start_gcode, exactly like editing the Printer tab. Values are native serialized strings; native validation runs first. Nothing is written to disk: the preset becomes modified until preset_save is called. Requires the current preset name from printer_settings_get.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "expectedPreset": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 131072
+          }
+        }
+      },
+      "required": [
+        "expectedPreset",
+        "values"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "preset_save",
+    "method": "preset.save",
+    "description": "Save the edited printer, process or filament preset as a user preset under the given name and select it. System presets are never overwritten. Replacing an existing user preset requires overwrite=true and keeps a backup copy in the mcp_backups folder of the Bambu Studio data directory. If the user is signed in, Bambu Studio may sync user presets to the cloud as usual.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "printer",
+            "process",
+            "filament"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "expectedPreset": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "overwrite": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "expectedPreset"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
   }
 ]
