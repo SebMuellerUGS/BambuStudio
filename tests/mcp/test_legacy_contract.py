@@ -13,7 +13,10 @@ ORACLE = HERE / "legacy_tools_oracle.json"
 ORACLE_SHA256 = "0cac523c7f44107e1b73219904d2849bdec3967da7d060b9797995ac69dacd7f"
 
 
-EXTENSIONS = {"printer_settings_get", "printer_settings_update", "preset_save", "device_connect_import"}
+EXTENSIONS = {"printer_settings_get", "printer_settings_update", "preset_save", "device_connect_import",
+              "process_settings_get", "process_settings_update", "filament_settings_get", "filament_settings_update",
+              "filament_slots_get", "filament_slot_add", "filament_slot_delete", "filament_slot_update",
+              "filament_map_set", "support_paint_region", "preview_render", "project_backup"}
 
 
 class LegacyContractTest(unittest.TestCase):

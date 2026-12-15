@@ -3438,5 +3438,506 @@
       "idempotentHint": false,
       "openWorldHint": true
     }
+  },
+  {
+    "name": "process_settings_get",
+    "method": "process.settings.get",
+    "description": "Read every setting of the edited process preset (Process tab), or only the listed keys. Values are native serialized strings. Returns preset identity and unsaved state.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "minItems": 1,
+          "maxItems": 400
+        }
+      },
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "process_settings_update",
+    "method": "process.settings.update",
+    "description": "Change any process setting exactly like editing the Process tab (identity keys and post_process are blocked). Native validation runs first; nothing is saved to disk until preset_save kind=process. Requires the current preset name from process_settings_get.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "expectedPreset": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 131072
+          }
+        }
+      },
+      "required": [
+        "expectedPreset",
+        "values"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "filament_settings_get",
+    "method": "filament.settings.get",
+    "description": "Read the settings of the filament preset used by one filament slot (temperatures, bed temperatures, max volumetric speed, cooling, filament G-code ...), or only the listed keys. Includes unsaved edits when the preset is open in the Filament tab.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "filamentIndex": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "minItems": 1,
+          "maxItems": 400
+        }
+      },
+      "required": [
+        "filamentIndex"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "filament_settings_update",
+    "method": "filament.settings.update",
+    "description": "Change settings of the filament preset used by one slot, like editing the Filament tab. The change applies to every slot using that preset. Nothing is saved to disk until preset_save kind=filament. Fails if another filament preset has unsaved changes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "filamentIndex": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expectedPreset": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 131072
+          }
+        }
+      },
+      "required": [
+        "filamentIndex",
+        "expectedPreset",
+        "values"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "filament_slots_get",
+    "method": "filament.slots.get",
+    "description": "List filament slots (preset, colour, type, used by model), the printer's extruders/tools with nozzle diameters, and the filament-to-extruder/tool assignment of a plate (default: current plate).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "plateIndex": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "filament_slot_add",
+    "method": "filament.slot.add",
+    "description": "Add a filament slot with a colour and optionally a compatible filament preset (see preset_list).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "colour": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "presetName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        }
+      },
+      "required": [
+        "colour"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "filament_slot_delete",
+    "method": "filament.slot.delete",
+    "description": "Delete a physical filament slot. If objects use it, pass replaceWith (slot that takes over) or allowReferenced=true. Later slot numbers move down by one.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "filamentIndex": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "replaceWith": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "allowReferenced": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "filamentIndex"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "filament_slot_update",
+    "method": "filament.slot.update",
+    "description": "Change the colour of one filament slot. To change its preset use preset_select with kind=filament and slot.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "filamentIndex": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "colour": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        }
+      },
+      "required": [
+        "filamentIndex",
+        "colour"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "filament_map_set",
+    "method": "filament.map.set",
+    "description": "Set how filaments are assigned to extruders or PrintTools for one plate (plateIndex+expectedPlateRevision) or allPlates. Modes: auto_flush, auto_match, auto_quality, manual, nozzle_manual, default (follow project). filamentMap: 1-based extruder per filament. nozzleMap: 1-based tool per filament; on single-extruder tool changers an exact tool per filament needs mode=nozzle_manual. Verify after slicing.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "auto_flush",
+            "auto_match",
+            "auto_quality",
+            "manual",
+            "nozzle_manual",
+            "default"
+          ]
+        },
+        "plateIndex": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expectedPlateRevision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "allPlates": {
+          "type": "boolean",
+          "default": false
+        },
+        "filamentMap": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "nozzleMap": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "support_paint_region",
+    "method": "support.paint_region",
+    "description": "Paint support enforcers (mode=enforce), blockers (block) or erase painting on an object's faces selected by region: box (world mm of the first instance, bed at z=0), zMin/zMax height band, overhangAngle (downward faces within this many degrees of horizontal), or wholeObject. Conditions combine with AND. Default all printable parts; faces resting on the bed are skipped for enforcers.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "objectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "volumeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "enforce",
+            "block",
+            "erase"
+          ]
+        },
+        "box": {
+          "type": "object",
+          "properties": {
+            "min": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "max": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            }
+          },
+          "required": [
+            "min",
+            "max"
+          ],
+          "additionalProperties": false
+        },
+        "zMin": {
+          "type": "number"
+        },
+        "zMax": {
+          "type": "number"
+        },
+        "overhangAngle": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 90
+        },
+        "wholeObject": {
+          "type": "boolean",
+          "default": false
+        },
+        "excludeBedContact": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "objectId",
+        "mode"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "preview_render",
+    "method": "preview.render",
+    "description": "Draw the current slice result into a PNG: view=layer (one layer from above, previous layer faint, optional travel moves), or top/front/iso (all layers up to layerIndex). Colour by extrusion role (with legend) or by filament. Use it to look at how the part was sliced.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "plateIndex": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expectedPlateRevision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "sliceResultId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "layer",
+            "top",
+            "front",
+            "iso"
+          ]
+        },
+        "layerIndex": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "colorBy": {
+          "type": "string",
+          "enum": [
+            "role",
+            "filament"
+          ]
+        },
+        "includeTravel": {
+          "type": "boolean",
+          "default": false
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 2048
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 2048
+        },
+        "overwrite": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "plateIndex",
+        "expectedPlateRevision",
+        "sliceResultId",
+        "path"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "project_backup",
+    "method": "project.backup",
+    "description": "Write a copy of the open project to the mcp_backups/projects folder of the Bambu Studio data directory without changing the project's file name or unsaved state. The newest 30 copies are kept. Changing tools also back up automatically at most every three minutes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
   }
 ]

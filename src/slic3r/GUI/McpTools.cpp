@@ -12,6 +12,9 @@
 #include "DeviceCore/DevMapping.h"
 #include "GLCanvas3D.hpp"
 #include "Tab.hpp"
+#include "FilamentMapPanel.hpp"
+#include "PresetComboBoxes.hpp"
+#include "PartPlate.hpp"
 #include "BackgroundSlicingProcess.hpp"
 #include "slic3r/Utils/NetworkAgent.hpp"
 #include "libslic3r/AppConfig.hpp"
@@ -22,9 +25,14 @@
 #include "libslic3r/Slicing.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/ExtrusionEntity.hpp"
+#include "libslic3r/BoundingBox.hpp"
 #include "nlohmann/json.hpp"
 #include <wx/dialog.h>
 #include <wx/image.h>
+#include <wx/dcmemory.h>
+#include <wx/graphics.h>
+#include <wx/font.h>
 #include <boost/filesystem.hpp>
 #include <boost/nowide/convert.hpp>
 #include <boost/date_time/posix_time/posix_time.hpp>
@@ -45,6 +53,7 @@
 #include <mutex>
 #include <regex>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <Eigen/Geometry>
@@ -813,6 +822,8 @@ void require_object_unlocked(Plater& plater, int object_index_value) {
     }
 }
 
+bool mcp_object_overridable(const std::string& key);
+
 Json update_overrides(Plater& plater, const Json& params) {
     const auto scope = text(params, "scope");
     require(params.contains("values") && params["values"].is_object() && !params["values"].empty(), "Provide settings values");
@@ -838,10 +849,11 @@ Json update_overrides(Plater& plater, const Json& params) {
     } else throw RpcError("INVALID_PARAMS", "scope must be plate, object or volume");
     auto full = wxGetApp().preset_bundle->full_config_secure();
     for (auto it = params["values"].begin(); it != params["values"].end(); ++it) {
-        require(override_settings().count(it.key()) && full.has(it.key()) && it.value().is_string(),
-            "Unsupported setting or non-string value");
+        const bool allowed = scope == "plate" ? override_settings().count(it.key()) != 0 : mcp_object_overridable(it.key());
+        if (!allowed || !full.has(it.key()) || !it.value().is_string())
+            throw RpcError("INVALID_PARAMS", "Setting cannot be overridden at " + scope + " level or value is not a string: " + it.key());
         const auto value = it.value().get<std::string>();
-        require(value.size() <= 1024, "Setting value too long");
+        require(value.size() <= 8192, "Setting value too long");
         candidate.set_deserialize_strict(it.key(), value);
     }
     auto validate_effective = [](DynamicPrintConfig& config) {
@@ -957,6 +969,7 @@ Json mcp_export_sliced_3mf(Plater& plater, const Json& params) {
 #include "McpDevices.inc"
 #include "McpPreview.inc"
 #include "McpPresets.inc"
+#include "McpControl.inc"
 
 const std::map<std::string, Handler>& handlers() {
     static const std::map<std::string, Handler> methods = [] {
@@ -1451,6 +1464,7 @@ const std::map<std::string, Handler>& handlers() {
     register_devices_handlers(methods);
     register_preview_handlers(methods);
     register_presets_handlers(methods);
+    register_control_handlers(methods);
     return methods;
     }();
     return methods;
@@ -1496,7 +1510,7 @@ Json execute(Plater& plater, const std::string& method, const Json& params) {
     if ((method == "account.tasks.list" || method == "account.presets.list") && !account_reads_enabled())
         throw RpcError("PERMISSION_DENIED", "Cloud account reads are disabled; enable them in MCP Preferences");
     reconcile_slices(plater);
-    const bool read = method == "slice.get_state" || method == "job.get" || method == "job.cancel" || method == "app.get_state" || method == "model.list" || method == "object.inspect" || method == "geometry.faces" || method == "geometry.analyze" || method == "layers.get" || method == "plate.list" || method == "settings.get" || method == "printer.settings.get" || method == "settings.effective" || method == "printer.get_state" || method == "preset.list" || method == "preview.get_summary" || method == "preview.get_layers" || method == "preview.get_toolpaths" || method == "device.list" || method == "device.get_state" || method == "device.upload.plan" || method == "device.print.plan" || method == "ams.inventory" || method == "calibration.get_state" || method == "account.get_state" || method == "account.tasks.list" || method == "account.presets.list" || method == "preferences.get";
+    const bool read = method == "slice.get_state" || method == "job.get" || method == "job.cancel" || method == "app.get_state" || method == "model.list" || method == "object.inspect" || method == "geometry.faces" || method == "geometry.analyze" || method == "layers.get" || method == "plate.list" || method == "settings.get" || method == "printer.settings.get" || method == "settings.effective" || method == "printer.get_state" || method == "preset.list" || method == "preview.get_summary" || method == "preview.get_layers" || method == "preview.get_toolpaths" || method == "device.list" || method == "device.get_state" || method == "device.upload.plan" || method == "device.print.plan" || method == "ams.inventory" || method == "calibration.get_state" || method == "account.get_state" || method == "account.tasks.list" || method == "account.presets.list" || method == "preferences.get" || method == "process.settings.get" || method == "filament.settings.get" || method == "filament.slots.get" || method == "preview.render";
     auto* canvas = plater.get_view3D_canvas3D();
     const bool interactive_edit = canvas && (canvas->is_dragging() || canvas->get_gizmos_manager().is_in_editing_mode());
     const bool ui_job_active = std::any_of(ui_jobs.begin(), ui_jobs.end(), [](const UiJob& job) { return !job.completion_observed; });
@@ -1725,7 +1739,7 @@ void validate_refinements(const std::string& method, const Json& args) {
         require_value((args.value("contents", std::string("require_empty")) == "move") == args.contains("targetPlateIndex"),
                       "targetPlateIndex is required only for contents=move");
     const std::map<std::string, std::vector<std::string>> suffixes = {
-        {"view.capture", {".png"}}, {"export.geometry", {".stl", ".obj"}},
+        {"view.capture", {".png"}}, {"preview.render", {".png"}}, {"export.geometry", {".stl", ".obj"}},
         {"export.gcode", {".gcode"}}, {"export.sliced_3mf", {".gcode.3mf"}}
     };
     if (auto it = suffixes.find(method); it != suffixes.end()) {
@@ -1775,10 +1789,12 @@ nlohmann::json McpTools::definitions() {
 nlohmann::json McpTools::call(Plater& plater, const std::string& name, const nlohmann::json& arguments) {
     if (!arguments.is_object()) throw std::invalid_argument("Arguments must be an object");
     std::string method;
+    bool read_only = false;
     Json normalized = arguments;
     for (const auto& entry : catalog())
         if (entry["name"] == name) {
             method = entry["method"].get<std::string>();
+            read_only = entry.contains("annotations") && entry["annotations"].value("readOnlyHint", false);
             validate_schema(normalized, entry["inputSchema"], "arguments");
             validate_refinements(method, normalized);
             break;
@@ -1786,6 +1802,10 @@ nlohmann::json McpTools::call(Plater& plater, const std::string& name, const nlo
     if (method.empty()) throw std::invalid_argument("Unknown tool name: " + name);
     try {
         auto data = execute(plater, method, normalized);
+        if (data.is_object() && !read_only) {
+            const auto backup = mcp_auto_backup(plater, method);
+            if (!backup.empty()) data["projectBackup"] = backup;
+        }
         return {{"content", nlohmann::json::array({{{"type", "text"}, {"text", data.dump()}}})},
                 {"structuredContent", std::move(data)}};
     } catch (const RpcError& error) {

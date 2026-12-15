@@ -89,3 +89,20 @@ Install the official [Bambu Connect client](https://wiki.bambulab.com/en/softwar
 For an ordinary sliced FFF project, enable device actions in MCP preferences. Call `device_connect_import` once with the selected zero-based `plateIndex`, current `expectedPlateRevision`, completed `sliceResultId` and `confirm` set to `OPEN_BAMBU_CONNECT`. This opens a local single-plate package without submitting a native print job. A successful response only means Windows accepted the import request. Check that the correct plate opened, select the printer, verify nozzle and AMS assignments and calibration, then confirm in Connect. Check the printer before retrying. Do not call device_print_start as a follow-up.
 
 For manual normal prints rejected with code -26, the Windows client offers the same handoff after the original failure. The original job remains failed. Declining discards the copy. Keep Studio open until import finishes. Temporary copies are removed on normal exit. The official client controls network routing. Neither local-only transmission nor a successful print is guaranteed. If the client is unavailable or lacks the printer profile, use export_sliced_3mf and open the exported file in a current official Bambu Studio.
+
+## Background control extensions (fork mcp-p3c)
+
+Twelve more tools let a client change everything on the build plate and in the settings pages without the mouse. They act exactly like the matching place in the Bambu Studio window and never send anything to a printer.
+
+| Tool | Does the same as |
+| --- | --- |
+| `process_settings_get` / `process_settings_update` | Reading and editing every key of the Process tab. Identity keys and `post_process` are blocked. Save with `preset_save` kind=process. |
+| `filament_settings_get` / `filament_settings_update` | The cog button next to a filament slot, then editing the Filament tab. The change applies to every slot that uses the preset. Save with `preset_save` kind=filament. |
+| `filament_slots_get` | The filament list in the sidebar, plus the printer's extruders/tools with nozzle diameters and the filament-to-extruder/tool assignment of a plate. |
+| `filament_slot_add` / `filament_slot_delete` / `filament_slot_update` | The + and − buttons and the colour picker of a filament slot. |
+| `filament_map_set` | The filament grouping dialog of a plate: automatic modes, or a manual extruder (`filamentMap`) or tool (`nozzleMap`, 1-based) per filament. On single-extruder tool changers an exact tool per filament needs mode `nozzle_manual`. Check the result after slicing. |
+| `support_paint_region` | The support painting gizmo, but by region: box, height band or overhang angle. |
+| `preview_render` | A PNG of the sliced toolpaths (one layer, or all layers from top, front or iso), coloured by line type or filament, with legend. |
+| `project_backup` | A copy of the open project in `<data_dir>/mcp_backups/projects` (newest 30 kept). Changing tools also make one automatically, at most every three minutes. The open project keeps its file name and unsaved state. |
+
+`settings_override` with scope object or volume now accepts every object and region setting (what Add settings in the object list offers). Plate scope keeps the short list.
