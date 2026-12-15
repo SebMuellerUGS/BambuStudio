@@ -1,0 +1,11 @@
+--- a/libs/locale/CMakeLists.txt	2026-12-15 17:33:19.300677910 +0000
++++ b/libs/locale/CMakeLists.txt	2026-12-15 17:33:19.347575546 +0000
+@@ -227,6 +227,8 @@
+ list(FILTER sources_src INCLUDE REGEX "^src/")
+ set(sources_inc ${sources})
+ list(FILTER sources_inc EXCLUDE REGEX "^src/")
++# CMake 4.x rejects files outside the TREE root (include/boost/locale.hpp); it is grouped below.
++list(FILTER sources_inc INCLUDE REGEX "^include/boost/locale/")
+ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/src/boost/locale" PREFIX "sources" FILES ${sources_src})
+ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/include/boost/locale" PREFIX "headers" FILES ${sources_inc})
+ source_group("headers" FILES "include/boost/locale.hpp")
