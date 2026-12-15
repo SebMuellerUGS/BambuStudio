@@ -124,6 +124,25 @@ jobs:
           choco install nsis
           choco install pkgconfiglite
 
+      # DeviceWeb's CMake extracts Node.js with Expand-Archive, which leaves no
+      # node.exe on the current runner image. Pre-fill its cache folder instead.
+      - name: Prepare Node.js for DeviceWeb on Windows
+        if: inputs.os == 'windows-latest'
+        shell: pwsh
+        working-directory: ${{ github.workspace }}
+        run: |
+          $cache = Join-Path (Split-Path "${{ github.workspace }}" -Parent) "node-cache"
+          New-Item -ItemType Directory -Force -Path $cache | Out-Null
+          $zip = Join-Path $cache "node-v22.22.2-win-x64.zip"
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/v22.22.2/node-v22.22.2-win-x64.zip" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "7c93e9d92bf68c07182b471aa187e35ee6cd08ef0f24ab060dfff605fcc1c57c") { throw "Node.js archive hash mismatch: $hash" }
+          tar -xf $zip -C $cache
+          Remove-Item $zip
+          $node = Join-Path $cache "node-v22.22.2-win-x64\node.exe"
+          if (-not (Test-Path $node)) { Get-ChildItem $cache -Recurse -Depth 1 | Select-Object FullName; throw "node.exe missing after extraction" }
+          & $node --version
+
       - name: Build slicer Win
         if: inputs.os == 'windows-latest'
         working-directory: ${{ github.workspace }}
