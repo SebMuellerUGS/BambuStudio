@@ -546,7 +546,9 @@ Json mcp_preview_render(Plater& plater, const Json& params) {
 
     std::vector<float> layers;
     for (const auto& move : result.moves)
-        if (move.type == EMoveType::Extrude && std::isfinite(move.print_z)) layers.push_back(move.print_z);
+        // Start/end G-code (purge line, z = 0) is not a print layer.
+        if (move.type == EMoveType::Extrude && move.extrusion_role != erCustom && std::isfinite(move.print_z) && move.print_z > 1e-4f)
+            layers.push_back(move.print_z);
     std::sort(layers.begin(), layers.end());
     layers.erase(std::unique(layers.begin(), layers.end(), [](float l, float r) { return std::abs(l - r) < 1e-4f; }), layers.end());
     require(!layers.empty(), "The slice result contains no extrusions");
@@ -577,7 +579,7 @@ Json mcp_preview_render(Plater& plater, const Json& params) {
         const Vec3f* start = last;
         last = &move.position;
         if (!start || !move.position.allFinite() || !start->allFinite()) continue;
-        const bool extrude = move.type == EMoveType::Extrude;
+        const bool extrude = move.type == EMoveType::Extrude && move.extrusion_role != erCustom;
         if (!extrude && !(travel && view == "layer" && move.type == EMoveType::Travel)) continue;
         bool faint = false;
         if (view == "layer") {
@@ -603,7 +605,9 @@ Json mcp_preview_render(Plater& plater, const Json& params) {
             segments.push_back({a, b, line, colour, faint});
             previous = to;
         };
-        for (const auto& point : move.interpolation_points) if (point.allFinite()) add(point);
+        // Only arc moves own their interpolation points; other moves can carry stale ones from the last arc.
+        if (move.is_arc_move_with_interpolation_points())
+            for (const auto& point : move.interpolation_points) if (point.allFinite()) add(point);
         add(move.position);
     }
     require(!segments.empty() && bounds.defined, "Nothing to draw for this selection");
@@ -624,26 +628,43 @@ Json mcp_preview_render(Plater& plater, const Json& params) {
         dc.Clear();
         std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
         require(gc != nullptr, "Native drawing context is unavailable");
-        gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
-        // Faint previous layer first, then the rest in toolpath order (later layers cover earlier ones).
-        for (int pass = 0; pass < 2; ++pass) {
-            std::size_t i = 0;
-            while (i < segments.size()) {
-                if (segments[i].faint != (pass == 0)) { ++i; continue; }
-                const auto& first = segments[i];
-                const double pen = (std::max)(1.0, double(first.width) * scale * (view == "layer" ? 0.9 : 0.6));
-                wxGraphicsPath path = gc->CreatePath();
-                path.MoveToPoint(to_pixel(first.a));
-                std::size_t j = i;
-                for (; j < segments.size() && segments[j].faint == first.faint && segments[j].colour == first.colour &&
-                       std::abs(segments[j].width - first.width) < 1e-3f; ++j) {
-                    if (j > i && (segments[j].a - segments[j - 1].b).squaredNorm() > 1e-8) path.MoveToPoint(to_pixel(segments[j].a));
-                    path.AddLineToPoint(to_pixel(segments[j].b));
-                }
-                gc->SetPen(wxPen(first.colour, (std::max)(1, int(std::lround(pen)))));
-                gc->StrokePath(path);
-                i = j;
+        // Many segments: no antialiasing, so a whole plate stays within a few seconds.
+        gc->SetAntialiasMode(segments.size() > 150000 ? wxANTIALIAS_NONE : wxANTIALIAS_DEFAULT);
+        // Each connected run of same-coloured lines is drawn as one polyline (StrokeLines). Points closer than
+        // 0.7 px to the previous kept point are dropped. Faint previous layer first, then toolpath order
+        // (later layers cover earlier ones).
+        std::vector<wxPoint2DDouble> run;
+        wxColour run_colour;
+        int run_pen = 0;
+        wxPoint2DDouble tail;
+        auto distance2 = [](const wxPoint2DDouble& l, const wxPoint2DDouble& r) {
+            return (l.m_x - r.m_x) * (l.m_x - r.m_x) + (l.m_y - r.m_y) * (l.m_y - r.m_y);
+        };
+        auto flush = [&]() {
+            if (!run.empty() && distance2(run.back(), tail) > 1e-6) run.push_back(tail);
+            if (run.size() >= 2) {
+                gc->SetPen(wxPen(run_colour, run_pen));
+                gc->StrokeLines(run.size(), run.data());
             }
+            run.clear();
+        };
+        for (int pass = 0; pass < 2; ++pass) {
+            for (const auto& segment : segments) {
+                if (segment.faint != (pass == 0)) continue;
+                const int pen = (std::max)(1, int(std::lround(double(segment.width) * scale * (view == "layer" ? 0.9 : 0.6))));
+                const auto a = to_pixel(segment.a), b = to_pixel(segment.b);
+                const bool joins = !run.empty() && segment.colour == run_colour && pen == run_pen && distance2(tail, a) < 1.0;
+                if (!joins) {
+                    flush();
+                    run_colour = segment.colour;
+                    run_pen = pen;
+                    run.push_back(a);
+                }
+                tail = b;
+                if (distance2(run.back(), b) >= 0.49) run.push_back(b);
+                if (run.size() >= 4000) { flush(); run.push_back(tail); }
+            }
+            flush();
         }
         gc.reset();
         dc.SetTextForeground(wxColour(30, 30, 30));
