@@ -278,6 +278,13 @@ void register_advanced_handlers(std::map<std::string, Handler>& methods) {
         const double tolerance = number("contactTolerance", 0.05, 1e-9, 1);
         auto* plate = p.get_partplate_list().get_plate(pi);
         const double bed_z = plate->get_bounding_box().min.z();
+        Json signature={text(a,"objectId"),text(a,"instanceId"),pi,angle,tolerance,bed_z,
+                        matrix_state(object.instances[ii]->get_matrix()),plate->contains(object.instance_bounding_box(ii))};
+        for(const auto* v:object.volumes) if(v->is_model_part())
+            signature.push_back({advanced_revision(*v),matrix_state(v->get_matrix())});
+        static std::deque<std::pair<std::string,Json>> recent;
+        const auto cache_key=signature.dump();
+        for(const auto& entry:recent) if(entry.first==cache_key) return entry.second;
         const double threshold = std::cos(angle * PI / 180);
         size_t triangles = 0, contact_faces = 0, overhang_faces = 0, degenerate = 0;
         double surface_area = 0, contact_area = 0, overhang_area = 0;
@@ -311,13 +318,18 @@ void register_advanced_handlers(std::map<std::string, Handler>& methods) {
         }
         require(triangles > 0 && std::isfinite(minimum_z), "Object has no printable surface to analyze");
         const double clearance = minimum_z - bed_z;
-        return {{"objectId", text(a, "objectId")}, {"instanceId", text(a, "instanceId")}, {"plateIndex", pi}, {"frame", "world"},
+        Json analysis={{"objectId", text(a, "objectId")}, {"instanceId", text(a, "instanceId")}, {"plateIndex", pi}, {"frame", "world"},
             {"analysis", "raw-printable-triangle-surfaces"}, {"triangles", triangles}, {"degenerateTriangles", degenerate}, {"surfaceArea", surface_area},
             {"contactTolerance", tolerance}, {"minimumBedClearance", clearance}, {"touchesBed", std::abs(clearance) <= tolerance},
             {"penetratesBed", clearance < -tolerance}, {"contactFaces", contact_faces}, {"contactArea", contact_area},
             {"fitsPlateBounds", plate->contains(object.instance_bounding_box(ii))}, {"overhangAngleFromDownwardNormal", angle},
             {"overhangFaces", overhang_faces}, {"overhangArea", overhang_area}, {"overhangSamples", samples},
             {"samplesTruncated", overhang_faces > samples.size()}, {"limitations", "Counts raw printable part surfaces, including internal overlaps; does not subtract negative volumes or predict generated supports or adhesion."}};
+        if(cache_key.size()<=65536) {
+            recent.emplace_back(cache_key,analysis);
+            if(recent.size()>16) recent.pop_front();
+        }
+        return analysis;
     });
     methods.emplace("object.lay_on_face", [](Plater& p, const Json& a) -> Json {
         advanced_fields(a, {"objectId", "instanceId", "volumeId", "meshRevision", "faceIndex"});

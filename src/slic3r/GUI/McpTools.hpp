@@ -4,6 +4,7 @@
 #include <nlohmann/json.hpp>
 #include <cstdint>
 #include <string>
+#include <functional>
 
 namespace Slic3r::GUI {
 
@@ -11,6 +12,8 @@ class Plater;
 
 class McpTools final {
 public:
+    static void add_workspace(Plater&);
+    static bool defer_events(const nlohmann::json&,const nlohmann::json&,std::function<void(nlohmann::json)>);
     static nlohmann::json definitions();
     static nlohmann::json call(Plater& plater, const std::string& name, const nlohmann::json& arguments);
     static void set_active(bool active);

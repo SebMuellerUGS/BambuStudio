@@ -29,6 +29,13 @@
 #include "libslic3r/BoundingBox.hpp"
 #include "nlohmann/json.hpp"
 #include <wx/dialog.h>
+#include <wx/glcanvas.h>
+#include <wx/wx.h>
+#include <wx/scrolwin.h>
+#include <boost/uuid/detail/sha1.hpp>
+#include <fstream>
+#include <iomanip>
+#include <locale>
 #include <wx/image.h>
 #include <wx/dcmemory.h>
 #include <wx/graphics.h>
@@ -970,6 +977,7 @@ Json mcp_export_sliced_3mf(Plater& plater, const Json& params) {
 #include "McpPreview.inc"
 #include "McpPresets.inc"
 #include "McpControl.inc"
+#include "McpWorkspace.inc"
 
 const std::map<std::string, Handler>& handlers() {
     static const std::map<std::string, Handler> methods = [] {
@@ -1465,6 +1473,8 @@ const std::map<std::string, Handler>& handlers() {
     register_preview_handlers(methods);
     register_presets_handlers(methods);
     register_control_handlers(methods);
+    for(std::string name:{"control","batch","events","delta"})
+        methods.emplace("workspace."+name,[name](Plater& p,const Json& args){return workspace_call(p,name,args);});
     return methods;
     }();
     return methods;
@@ -1509,6 +1519,9 @@ Json execute(Plater& plater, const std::string& method, const Json& params) {
         throw RpcError("PERMISSION_DENIED", "Printer actions are disabled; enable them in MCP Preferences");
     if ((method == "account.tasks.list" || method == "account.presets.list") && !account_reads_enabled())
         throw RpcError("PERMISSION_DENIED", "Cloud account reads are disabled; enable them in MCP Preferences");
+    if(method=="workspace.batch" || method=="workspace.events" || method=="workspace.delta" ||
+       (method=="workspace.control" && (params.value("action","")=="status" || params.value("action","")=="pause")))
+        return it->second(plater,params);
     reconcile_slices(plater);
     const bool read = method == "slice.get_state" || method == "job.get" || method == "job.cancel" || method == "app.get_state" || method == "model.list" || method == "object.inspect" || method == "geometry.faces" || method == "geometry.analyze" || method == "layers.get" || method == "plate.list" || method == "settings.get" || method == "printer.settings.get" || method == "settings.effective" || method == "printer.get_state" || method == "preset.list" || method == "preview.get_summary" || method == "preview.get_layers" || method == "preview.get_toolpaths" || method == "device.list" || method == "device.get_state" || method == "device.upload.plan" || method == "device.print.plan" || method == "ams.inventory" || method == "calibration.get_state" || method == "account.get_state" || method == "account.tasks.list" || method == "account.presets.list" || method == "preferences.get" || method == "process.settings.get" || method == "filament.settings.get" || method == "filament.slots.get" || method == "preview.render";
     auto* canvas = plater.get_view3D_canvas3D();
@@ -1524,20 +1537,54 @@ Json execute(Plater& plater, const std::string& method, const Json& params) {
 
 }
 
+void McpTools::add_workspace(Plater& p) {
+    auto* canvas=p.get_view3D_canvas3D();
+    if(!canvas || !canvas->get_wxglcanvas()) return;
+    wxWindow* view=canvas->get_wxglcanvas()->GetParent();
+    while(view && view!=&p) {
+        auto* parent=view->GetParent();
+        if(!parent || parent==&p) return;
+        auto* layout=dynamic_cast<wxBoxSizer*>(parent->GetSizer());
+        if(layout && layout->GetOrientation()==wxHORIZONTAL && layout->GetItem(view) && layout->GetItemCount()>=3) {
+            auto* panel=new Workspace(parent,p);
+            auto* toggle=new wxButton(parent,wxID_ANY,"KI",wxDefaultPosition,wxDefaultSize,wxBU_EXACTFIT);
+            layout->Add(toggle,0,wxTOP|wxRIGHT,parent->FromDIP(4));
+            layout->Add(panel,0,wxEXPAND);
+            panel->Show(wxGetApp().app_config->get_bool("mcp_advisor_visible"));
+            toggle->Bind(wxEVT_BUTTON,[parent,panel](wxCommandEvent&){
+                panel->Show(!panel->IsShown());
+                wxGetApp().app_config->set_bool("mcp_advisor_visible",panel->IsShown());
+                parent->Layout();
+            });
+            parent->Layout();
+            return;
+        }
+        view=parent;
+    }
+}
+
+bool McpTools::defer_events(const Json& args,const Json& result,std::function<void(Json)> complete) {
+    if(!workspace || result.value("isError",false) || args.value("waitMs",0)<=0 ||
+        args.at("after").get<uint64_t>()!=workspace->seq || workspace->waiting.size()>=4) return false;
+    workspace->waiting.push_back({std::chrono::steady_clock::now()+std::chrono::milliseconds(args.at("waitMs").get<int>()),std::move(complete)});
+    workspace->timer.Start(125);
+    return true;
+}
+
 bool mcp_noninteractive_import() { return noninteractive_import; }
 
 bool mcp_slice_active() { return slice_jobs.active() != nullptr; }
 
 bool mcp_accept_slice_event(std::uint64_t run) { return slice_jobs.accepts_event(run); }
 
-void mcp_slice_progress(std::uint64_t run, int percent) { slice_jobs.progress(run, percent); }
+void mcp_slice_progress(std::uint64_t run, int percent) { slice_jobs.progress(run, percent); if(workspace) workspace->emit("slice.progress",{{"run",run},{"percent",percent}}); }
 
 void mcp_slice_completed(Plater& plater, std::uint64_t run, bool success, bool cancelled, bool worker_stopped, const std::string& error) {
     auto* job = slice_jobs.find(run);
     if (!job || !job->worker_pending) return;
     struct NotifyBatch {
         McpSliceJob* job;
-        ~NotifyBatch() { if (job && !job->worker_pending) batch_child_completed(*job); }
+        ~NotifyBatch() { if (job && !job->worker_pending) { if(workspace) workspace->emit("slice.finished",job_state(*job)); batch_child_completed(*job); } }
     } notify_batch{job};
     try {
     if (!worker_stopped) {
@@ -1597,6 +1644,7 @@ void McpTools::set_active(bool active) {
     if (active) return;
     if (!was_active) return;
     ++mcp_domain_generation;
+    if(workspace) { workspace->waiting.clear(); workspace->snapshots.clear(); workspace->events=Json::array(); workspace->seq=0; }
     for (auto& batch : slice_batches)
         if (!batch.completion_observed) {
             batch.cancel_requested = true;
@@ -1802,7 +1850,8 @@ nlohmann::json McpTools::call(Plater& plater, const std::string& name, const nlo
     if (method.empty()) throw std::invalid_argument("Unknown tool name: " + name);
     try {
         auto data = execute(plater, method, normalized);
-        if (data.is_object() && !read_only) {
+        if (data.is_object() && !read_only && method!="workspace.control") {
+            if(workspace) workspace->emit("tool.completed",{{"method",method}});
             const auto backup = mcp_auto_backup(plater, method);
             if (!backup.empty()) data["projectBackup"] = backup;
         }

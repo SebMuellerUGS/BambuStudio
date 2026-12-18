@@ -16,7 +16,8 @@ ORACLE_SHA256 = "0cac523c7f44107e1b73219904d2849bdec3967da7d060b9797995ac69dacd7
 EXTENSIONS = {"printer_settings_get", "printer_settings_update", "preset_save", "device_connect_import",
               "process_settings_get", "process_settings_update", "filament_settings_get", "filament_settings_update",
               "filament_slots_get", "filament_slot_add", "filament_slot_delete", "filament_slot_update",
-              "filament_map_set", "support_paint_region", "preview_render", "project_backup"}
+              "filament_map_set", "support_paint_region", "preview_render", "project_backup",
+              "workspace_control", "workspace_events", "workspace_delta", "workspace_batch"}
 
 
 class LegacyContractTest(unittest.TestCase):
@@ -40,6 +41,18 @@ class LegacyContractTest(unittest.TestCase):
         self.assertEqual(len(set(methods)), len(self.actual))
         for tool in self.actual:
             self.assertEqual(tool["name"], tool["method"].replace(".", "_"))
+
+    def test_workspace(self):
+        tools = {t["name"]: t for t in self.actual}
+        fields = tools["workspace_control"]["inputSchema"]["properties"]
+        self.assertEqual(set(fields["goal"]["enum"]), {"strength", "time", "material", "surface", "accuracy", "auto"})
+        self.assertEqual(set(fields["confirm"]["enum"]), {"APPLY_SETTINGS", "UNDO_SETTINGS"})
+        calls = tools["workspace_batch"]["inputSchema"]["properties"]["calls"]
+        self.assertEqual(calls["maxItems"], 12)
+        for name in calls["items"]["properties"]["name"]["enum"]:
+            self.assertNotEqual(name, "workspace_batch")
+            self.assertTrue(tools[name]["annotations"]["readOnlyHint"])
+        self.assertLess(tools["workspace_events"]["inputSchema"]["properties"]["waitMs"]["maximum"], 30000)
 
     def test_connect_handoff(self):
         tool = next(t for t in self.actual if t["name"] == "device_connect_import")

@@ -3939,5 +3939,205 @@
       "idempotentHint": false,
       "openWorldHint": false
     }
+  },
+  {
+    "name": "workspace_control",
+    "method": "workspace.control",
+    "description": "Start a local analysis with goal, query status, pause by id or resume. Refine replaces the preview with 1–5 numeric edits with reasons and returns a fresh id. Apply or undo with matching id and confirmation. Global process changes in a separate project, no print.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "start",
+            "status",
+            "pause",
+            "resume",
+            "refine",
+            "apply",
+            "undo"
+          ]
+        },
+        "goal": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "strength",
+            "surface",
+            "time",
+            "material",
+            "accuracy"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "confirm": {
+          "type": "string",
+          "enum": [
+            "APPLY_SETTINGS",
+            "UNDO_SETTINGS"
+          ]
+        },
+        "edits": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "enum": [
+                  "wall_loops",
+                  "layer_height",
+                  "top_shell_layers",
+                  "sparse_infill_density",
+                  "precise_outer_wall"
+                ]
+              },
+              "value": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 320
+              }
+            },
+            "required": [
+              "key",
+              "value",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "workspace_events",
+    "method": "workspace.events",
+    "description": "Return events after the last cursor. Optional asynchronous wait. On reset refresh status.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "waitMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20000
+        }
+      },
+      "required": [
+        "after"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "workspace_delta",
+    "method": "workspace.delta",
+    "description": "Read a compact state or an RFC 6902 patch against base revision. Replace previous snapshot on full.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "base": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "workspace_batch",
+    "method": "workspace.batch",
+    "description": "Group up to twelve read-only calls in order. No nested batches, waits or printer actions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "calls": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "enum": [
+                  "app_get_state",
+                  "model_list",
+                  "object_inspect",
+                  "plate_list",
+                  "geometry_analyze",
+                  "printer_get_state",
+                  "slice_get_state",
+                  "job_get",
+                  "settings_get",
+                  "process_settings_get",
+                  "filament_slots_get",
+                  "preview_get_summary",
+                  "workspace_delta",
+                  "workspace_events"
+                ]
+              },
+              "args": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "calls"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
   }
 ]

@@ -3879,6 +3879,7 @@ bool GUI_App::on_init_inner()
     {
         PERF_TRACE("startup.create_mainframe");
         mainframe = new MainFrame();
+        if (is_editor() && plater()) McpTools::add_workspace(*plater());
     }
     // hide settings tabs after first Layout
     if (is_editor()) {
@@ -4728,6 +4729,7 @@ bool GUI_App::recreate_GUI(const wxString &msg_name)
     // before Show() so project_config reaches the new Plater.
     PlaterConfigChangeSuspend suspend_plater_config(*this);
     mainframe = new MainFrame();
+    if (is_editor() && plater()) McpTools::add_workspace(*plater());
     if (is_editor())
         // hide settings tabs after first Layout
         mainframe->select_tab(size_t(MainFrame::tp3DEditor));
@@ -7525,6 +7527,10 @@ bool GUI_App::mcp_start_on_port(unsigned long port, const std::string &token, st
             nlohmann::json result;
             try {
                 result = McpTools::call(*plater(), name, arguments);
+                if (name == "workspace_events" && McpTools::defer_events(arguments,result,completion)) {
+                    m_mcp_call_active=false;
+                    return;
+                }
             } catch (const std::invalid_argument &e) {
                 result = {{"error", {{"code", -32602}, {"message", e.what()}}}};
             } catch (const std::exception &e) {

@@ -15,7 +15,7 @@ from pathlib import Path
 VERSION = "2026-07-28"
 ORACLE = json.loads((Path(__file__).parent / "legacy_tools_oracle.json").read_text(encoding="utf-8"))
 LEGACY = {item["name"] for item in ORACLE}
-TOOLS = LEGACY | {"printer_settings_get", "printer_settings_update", "preset_save", "device_connect_import"}
+TOOLS = LEGACY | set(["printer_settings_get","printer_settings_update","preset_save","device_connect_import","process_settings_get","process_settings_update","filament_settings_get","filament_settings_update","filament_slots_get","filament_slot_add","filament_slot_delete","filament_slot_update","filament_map_set","support_paint_region","preview_render","project_backup","workspace_control","workspace_events","workspace_delta","workspace_batch"])
 
 
 def check(value, message):
@@ -158,6 +158,13 @@ def check_contract(port, token):
           "native session has a stable identity")
     check({method.replace(".", "_") for method in capabilities["methods"]} == TOOLS,
           "all advertised tools have native method dispatch")
+    batch = tool(port, token, "workspace_batch", {"calls": [{"name": "app_get_state"}, {"name": "plate_list"}]})
+    check([r["name"] for r in batch["results"]] == ["app_get_state", "plate_list"], "workspace read order")
+    first = tool(port, token, "workspace_delta")
+    delta = tool(port, token, "workspace_delta", {"base": first["revision"]})
+    check("full" in first and "patch" in delta, "workspace delta")
+    invalid(port, token, "workspace_batch", {"calls": [{"name": "device_print_start"}]})
+    invalid(port, token, "workspace_events", {"after": 0, "waitMs": 20001})
     features = capabilities["features"]
     check(features["securityPolicyVersion"] == 1 and not features["deviceActionsEnabled"]
           and not features["accountReadsEnabled"], "printer actions and cloud reads default off")

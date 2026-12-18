@@ -714,7 +714,7 @@ std::string mcp_write_project_backup(Plater& plater) {
     for (auto& ch : name) if (std::string("<>:\"/\\|?*").find(ch) != std::string::npos || static_cast<unsigned char>(ch) < 32) ch = '_';
     if (name.empty()) name = "Projekt";
     const auto stamp = boost::posix_time::to_iso_string(boost::posix_time::second_clock::local_time());
-    const auto path = dir / (stamp + "_" + name + ".3mf");
+    const auto path = dir / (stamp + "_" + boost::uuids::to_string(boost::uuids::random_generator()()) + "_" + name + ".3mf");
     // Silence: the open project keeps its own file name and its unsaved state.
     if (plater.export_3mf(path, SaveStrategy::Silence) != 0 || !boost::filesystem::is_regular_file(path))
         mcp_fail("NATIVE_ERROR", "Native project export for the backup failed");

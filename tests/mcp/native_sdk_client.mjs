@@ -35,7 +35,7 @@ try {
   const names = new Set(oracle.map(tool => tool.name));
   const legacy = listed.tools.filter(tool => names.has(tool.name));
   assert.equal(legacy.length, oracle.length);
-  for (const name of ['printer_settings_get', 'printer_settings_update', 'preset_save', 'device_connect_import'])
+  for (const name of ["printer_settings_get","printer_settings_update","preset_save","device_connect_import","process_settings_get","process_settings_update","filament_settings_get","filament_settings_update","filament_slots_get","filament_slot_add","filament_slot_delete","filament_slot_update","filament_map_set","support_paint_region","preview_render","project_backup","workspace_control","workspace_events","workspace_delta","workspace_batch"])
     names.add(name);
   assert.equal(listed.tools.length, names.size);
   assert.deepEqual(new Set(listed.tools.map(tool => tool.name)), names);
