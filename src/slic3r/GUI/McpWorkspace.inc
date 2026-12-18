@@ -96,6 +96,28 @@ struct Workspace;
 Workspace* workspace=nullptr;
 struct Workspace : wxScrolledWindow {
     Plater& p;
+    int source_plate=-1;
+    std::string file_stamp(const std::string& file) const {
+        if(file.empty()) return {};
+        const auto path=std::filesystem::u8path(file);
+        std::error_code ec;
+        if(!std::filesystem::is_regular_file(std::filesystem::symlink_status(path,ec)) || ec) return {};
+        const auto size=std::filesystem::file_size(path,ec);
+        if(ec || !size) return {};
+        const auto time=std::filesystem::last_write_time(path,ec);
+        if(ec) return {};
+        return std::to_string(size)+":"+std::to_string(time.time_since_epoch().count())+":"+mcp_gcode_identity(file);
+    }
+    wxButton *compare_btn,*restore_btn;
+    Json history=Json::array(),comparison=Json::object();
+    std::string phase,child,checkpoint,checkpoint_file,checkpoint_stamp,history_guard;
+    std::filesystem::path journal() const { return std::filesystem::u8path(data_dir())/"mcp_advisor"/"workspace-v2.json"; }
+    void persist();
+    void restore();
+    void compare_step();
+    void start_trial();
+    void undo_last();
+    bool can_undo() const {return !history.empty() && phase.empty() && !worker.valid();}
     wxTimer timer;
     wxChoice* goals;
     wxButton *start_btn,*pause_btn,*apply_btn,*undo_btn;
@@ -145,12 +167,24 @@ struct Workspace : wxScrolledWindow {
         deliver(true);
     }
     Json describe() const {
-        return {{"id",id},{"state",state},{"goal",goal},{"changes",edits},{"cursor",seq},{"progress",progress?progress->percent.load():0},
+        return {{"comparison",comparison},{"phase",phase},{"sliceJobId",child},{"checkpoint",checkpoint},
+            {"restorePlate",source_plate},{"restoreProject",checkpoint_file},{"undoDepth",history.size()},
+            {"undoId",history.empty()?Json(nullptr):history.back().at("id")},{"id",id},{"state",state},{"goal",goal},{"changes",edits},{"cursor",seq},{"progress",progress?progress->percent.load():0},
             {"areasMm2",{{"surface",areas.area},{"contact",areas.bed},{"steep",areas.steep}}},
             {"blocks",areas.blocks},{"cacheHits",areas.hits},{"checkpointSaved",areas.saved},{"error",error},
             {"workingCopy",copy},{"backup",backup},{"scope","selected plate analysis; global process settings"}};
     }
-    void start(std::string choice) {
+    void read_limits(const DynamicPrintConfig& full){
+        nozzle=0;
+        if(auto* diam=full.option<ConfigOptionFloats>("nozzle_diameter"))
+            for(double d:diam->values) if(d>0 && (!nozzle || d<nozzle)) nozzle=d;
+        low=nozzle*.25;high=nozzle*.70;
+        if(auto* mins=full.option<ConfigOptionFloats>("min_layer_height"))
+            for(double d:mins->values) if(d>0) low=std::max(low,d);
+        if(auto* maxs=full.option<ConfigOptionFloats>("max_layer_height"))
+            for(double d:maxs->values) if(d>0) high=std::min(high,d);
+    }
+    void start(std::string choice,bool continuing=false) {
         require(!worker.valid() && p.printer_technology()==ptFFF && !p.only_gcode_mode() && !p.is_gcode_3mf(),"Editable idle FFF project required");
         auto& plates=p.get_partplate_list();
         int pi=plates.get_curr_plate_index();
@@ -170,25 +204,36 @@ struct Workspace : wxScrolledWindow {
         auto& config=*mcp_control_tab(Preset::TYPE_PRINT).get_config();
         auto full=wxGetApp().preset_bundle->full_config_secure();
         require(!full.has("spiral_mode") || full.opt_serialize("spiral_mode")!="1","Spiralmodus wird nicht unterstützt.");
+        if(!continuing) {
+            if(history_guard!=identity()) history=Json::array();
+            comparison=Json::object();
+        }
+        if(!continuing && (checkpoint_file.empty() || fingerprint!=identity() || checkpoint_stamp.empty() ||
+                file_stamp(checkpoint_file)!=checkpoint_stamp)) {
+            auto next_checkpoint=work_uuid();
+            const auto directory=boost::filesystem::path(data_dir())/"mcp_workspace";
+            boost::filesystem::create_directories(directory);
+            auto file=directory/("Start-"+next_checkpoint+".3mf");
+            require(!boost::filesystem::exists(file) && p.export_3mf(file,SaveStrategy::Silence)==0,
+                    "Projektstand konnte nicht gesichert werden.");
+            checkpoint=next_checkpoint;
+            checkpoint_file=file.string();
+            checkpoint_stamp=file_stamp(checkpoint_file);
+
+        }
         auto mark=identity();
         std::map<std::string,std::string> values;
         for(const char* key:{"wall_loops","layer_height","top_shell_layers","precise_outer_wall","sparse_infill_density"})
             if(config.has(key)) values[key]=config.opt_serialize(key);
-        nozzle=0;
-        if(auto* diam=full.option<ConfigOptionFloats>("nozzle_diameter"))
-            for(double d:diam->values) if(d>0 && (!nozzle || d<nozzle)) nozzle=d;
-        low=nozzle*.25;high=nozzle*.70;
-        if(auto* mins=full.option<ConfigOptionFloats>("min_layer_height"))
-            for(double d:mins->values) if(d>0) low=std::max(low,d);
-        if(auto* maxs=full.option<ConfigOptionFloats>("max_layer_height"))
-            for(double d:maxs->values) if(d>0) high=std::min(high,d);
+        read_limits(full);
         auto task=std::make_shared<WorkProgress>();
         worker=std::async(std::launch::async,measure_parts,std::move(parts),task,std::filesystem::u8path(data_dir())/"mcp_advisor");
-        progress=task;goal=choice;state="running";id=work_uuid();before=std::move(values);
+        source_plate=pi;progress=task;goal=choice;state="running";id=work_uuid();before=std::move(values);
         fingerprint=std::move(mark);preset=wxGetApp().preset_bundle->prints.get_edited_preset().name;
         areas={};edits=Json::array();copy.clear();backup.clear();error.clear();
         for(size_t i=0;i<work_goals.size();++i) if(goal==work_goals[i].first) goals->SetSelection(int(i));
         wxGetApp().app_config->set("mcp_advisor_goal",goal);
+        persist();
         emit("analysis.started",{{"id",id},{"goal",goal}});
         timer.Start(125);
     }
@@ -295,6 +340,13 @@ struct Workspace : wxScrolledWindow {
             throw;
         }
         state=reverse?"undone":"applied";
+        if(!reverse) {
+            if(history.size()>=20) history.erase(history.begin());
+            history.push_back({{"id",id},{"edits",edits},{"preset",preset},{"copy",copy},{"backup",backup},{"goal",goal}});
+            checkpoint_file=copy;
+            checkpoint_stamp=file_stamp(copy);
+        }
+        history_guard=fingerprint;
         emit(reverse?"transaction.undone":"transaction.applied",{{"id",id},{"values",values}});
     }
     Json control(const Json& a){
@@ -303,28 +355,50 @@ struct Workspace : wxScrolledWindow {
         require(!locked,"Workspace busy");
         struct Guard{bool& flag;~Guard(){flag=false;}} guard{locked};
         locked=true;
-        if(action=="start") start(text(a,"goal"));
+        require(phase.empty(),"Vergleich läuft. Bitte Abschluss abwarten.");
+        if(action=="restore") restore();
+        else if(action=="undo"){
+            require(can_undo() && text(a,"id")==text(history.back(),"id") && text(a,"confirm")=="UNDO_SETTINGS","Aktuelle Rückgängig-ID und Bestätigung erforderlich.");
+            undo_last();
+        }
+        else if(action=="start") start(text(a,"goal"));
         else if(action=="resume"){
-            require(state=="paused" || state=="idle" || state=="failed","Keine pausierte Analyse.");
+            require(state=="paused","Keine pausierte Analyse.");
             if(state=="paused") require(identity()==fingerprint,"Projekt geändert.");
-            start(goal);
+
+            start(goal,true);
         } else {
             require(!id.empty() && text(a,"id")==id,"Veraltete Analyse-ID.");
             if(action=="pause"){require(worker.valid(),"Keine laufende Analyse");progress->pause=true;}
+            else if(action=="compare"){
+                require(text(a,"confirm")=="COMPARE_COPY" && state=="ready" && !edits.empty() && fingerprint==identity(),"Vorschau und Bestätigung erforderlich.");
+                comparison=Json::object();
+                phase="baseline";
+                try { start_trial(); } catch(...) {phase.clear();child.clear();throw;}
+            }
             else if(action=="refine"){
                 require(state=="ready" && identity()==fingerprint && a.contains("edits"),"Aktuelle Vorschau erforderlich.");
-                propose(&a.at("edits"));id=work_uuid();emit("analysis.refined",{{"id",id}});
+                comparison=Json::object();propose(&a.at("edits"));id=work_uuid();emit("analysis.refined",{{"id",id}});
             } else {
-                require(action=="apply" || action=="undo","Invalid action");
-                require(text(a,"confirm")== (action=="apply"?"APPLY_SETTINGS":"UNDO_SETTINGS"),"Confirmation required");
-                commit(action=="undo");
+                require(action=="apply","Invalid action");
+                require(text(a,"confirm")=="APPLY_SETTINGS","Confirmation required");
+                commit(false);
             }
         }
-        render();return describe();
+        persist();render();return describe();
     }
 };
 void Workspace::tick(){
     if(locked) return;
+    if(!phase.empty() && !p.is_loading_project() && !modal_open()) {
+        locked=true;
+        try {compare_step();}
+        catch(const std::exception& e) {
+            error=e.what(); comparison["error"]=error;
+            phase.clear();child.clear();persist();render();emit("comparison.failed",{{"id",id}});
+        }
+        locked=false;
+    }
     if(worker.valid() && !p.is_loading_project()){
         int percent=progress->percent.load();
         if(worker.wait_for(std::chrono::seconds(0))==std::future_status::ready){
@@ -337,11 +411,11 @@ void Workspace::tick(){
                     propose();state="ready";
                 }
             } catch(const std::exception& e){state="failed";error=e.what();}
-            render();emit("analysis."+state,{{"id",id}});
+            persist();render();emit("analysis."+state,{{"id",id}});
         } else if(gauge->GetValue()!=percent){gauge->SetValue(percent);emit("analysis.progress",{{"id",id},{"percent",percent}});}
     }
     deliver(false);
-    if(!worker.valid() && waiting.empty()) timer.Stop();
+    if(!worker.valid() && phase.empty() && waiting.empty()) timer.Stop();
 }
 
 Json workspace_call(Plater& p,const std::string& name,const Json& a){
@@ -401,38 +475,64 @@ Workspace::Workspace(wxWindow* parent,Plater& plater):
     details=new wxTextCtrl(this,wxID_ANY,"",wxDefaultPosition,wxSize(-1,FromDIP(215)),wxTE_MULTILINE|wxTE_READONLY|wxTE_WORDWRAP);
     layout->Add(details,1,wxALL|wxEXPAND,gap);
     apply_btn=new wxButton(this,wxID_ANY,work_label("In Arbeitskopie übernehmen"));
+    compare_btn=new wxButton(this,wxID_ANY,work_label("A/B slicen · Arbeitskopie aktivieren"));
+    restore_btn=new wxButton(this,wxID_ANY,work_label("Letzten Auftrag laden"));
+    layout->Add(compare_btn,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,gap);
     undo_btn=new wxButton(this,wxID_ANY,work_label("Änderungen rückgängig"));
     layout->Add(apply_btn,0,wxEXPAND|wxLEFT|wxRIGHT,gap);
     layout->Add(undo_btn,0,wxALL|wxEXPAND,gap);
+    layout->Add(restore_btn,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,gap);
     SetSizer(layout);
     auto invoke=[this](std::string action){
         try{
             execute(p,"workspace.control",{{"action",action},{"goal",work_goals.at(size_t(goals->GetSelection())).first},
-                {"id",id},{"confirm",action=="apply"?"APPLY_SETTINGS":"UNDO_SETTINGS"}});
+                {"id",action=="undo" && !history.empty()?text(history.back(),"id"):id},
+                {"confirm",action=="compare"?"COMPARE_COPY":action=="apply"?"APPLY_SETTINGS":"UNDO_SETTINGS"}});
         }catch(const std::exception& e){render();wxMessageBox(work_label(e.what()),"KI",wxOK|wxICON_WARNING,this);}
     };
+    compare_btn->Bind(wxEVT_BUTTON,[invoke](wxCommandEvent&){invoke("compare");});
+    restore_btn->Bind(wxEVT_BUTTON,[invoke](wxCommandEvent&){invoke("restore");});
     start_btn->Bind(wxEVT_BUTTON,[invoke](wxCommandEvent&){invoke("start");});
     pause_btn->Bind(wxEVT_BUTTON,[this,invoke](wxCommandEvent&){invoke(state=="running"?"pause":"resume");});
     apply_btn->Bind(wxEVT_BUTTON,[invoke](wxCommandEvent&){invoke("apply");});
     undo_btn->Bind(wxEVT_BUTTON,[invoke](wxCommandEvent&){invoke("undo");});
     goals->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){render();});
     Bind(wxEVT_TIMER,[this](wxTimerEvent&){tick();},timer.GetId());
+    try {
+        if(std::filesystem::is_regular_file(journal()) && std::filesystem::file_size(journal())<4194304) {
+            std::ifstream input(journal(),std::ios::binary);
+            Json info;input>>info;
+            checkpoint_file=text(info,"restoreProject");source_plate=info.at("plate").get<int>();
+        }
+    } catch(...) {error="Letzter Auftrag nicht lesbar.";}
     render();workspace=this;
 }
 
 void Workspace::render(){
     bool running=worker.valid(),same=work_goals.at(size_t(goals->GetSelection())).first==goal;
-    goals->Enable(!running);start_btn->Enable(!running);
+    const bool free=!running && phase.empty();
+    goals->Enable(free);start_btn->Enable(free);
     pause_btn->SetLabel(running?"Pause":"Fortsetzen");
-    pause_btn->Enable(running || (same && (state=="paused" || (state=="idle" && !wxGetApp().app_config->get("mcp_advisor_goal").empty()))));
-    apply_btn->Enable(same && state=="ready" && !edits.empty());
-    undo_btn->Enable(state=="applied");
+    pause_btn->Enable(running || (free && same && state=="paused"));
+    restore_btn->Enable(free && state=="idle" && !checkpoint_file.empty());
+    compare_btn->Enable(free && same && state=="ready" && !edits.empty());
+    apply_btn->Enable(free && same && state=="ready" && !edits.empty());
+    undo_btn->Enable(can_undo());
     gauge->SetValue(progress?progress->percent.load():0);
     static const std::map<std::string,std::string> labels={{"idle","Ziel wählen und Platte analysieren."},{"running","Analyse läuft …"},
         {"paused","Pausiert"},{"failed","Fehler"},{"ready","Vorschau"},{"stale","Projekt geändert. Neu analysieren."},
         {"applied","Arbeitskopie aktiv"},{"undone","Zurückgesetzt. Bei Bedarf speichern."}};
     std::ostringstream s;
     s<<labels.at(state)<<"\n";
+    if(!phase.empty()) s<<(phase=="baseline"?"A · Ausgangsprofil":"B · Vorschlag")<<" wird geslict…\n";
+    for(const auto key:{"baseline","candidate"}) if(comparison.contains(key)) {
+        const auto& row=comparison.at(key);
+        s<<(std::string(key)=="baseline"?"A · Original":"B · Vorschlag")<<"\n"
+         <<std::fixed<<std::setprecision(1)<<row.at("seconds").get<double>()/60.<<" min · "
+         <<row.at("grams").get<double>()<<" g · "<<row.at("toolchanges").get<int>()<<" Wechsel\n";
+    }
+    if(comparison.contains("recommendation")) s<<text(comparison,"recommendation")<<"\n";
+    if(!history.empty()) s<<"Rückgängig verfügbar: "<<history.size()<<"\n";
     if(!error.empty()) s<<error<<"\n";
     if(state!="idle") for(auto& item:work_goals) if(item.first==goal) s<<item.second<<"\n";
     if(!same && state!="idle") s<<"Ziel geändert. Neu analysieren.\n";
@@ -447,7 +547,155 @@ void Workspace::render(){
         s<<"\nVORHER  →  NACHHER\n";
         for(const auto& e:edits) s<<"\n"<<names.at(text(e,"key"))<<"\n"<<text(e,"before")<<"  →  "<<text(e,"after")<<"\n"<<text(e,"reason")<<"\n";
     } else if(state=="ready") s<<"\nKeine Änderung empfohlen.\n";
+    if(!checkpoint_file.empty()) s<<"\nWiederaufnahme · Platte "<<source_plate+1<<"\n"<<checkpoint_file<<"\n";
+    if(comparison.contains("deltaSeconds"))
+        s<<"B minus A: "<<std::showpos<<comparison.at("deltaSeconds").get<double>()/60.<<" min, "
+         <<comparison.at("deltaGrams").get<double>()<<" g"<<std::noshowpos<<"\n";
     if(!copy.empty()) s<<"\nArbeitskopie\n"<<copy<<"\nSicherung\n"<<backup<<"\n";
     s<<"\nAnalyse der aktuellen Platte. Prozessänderungen gelten projektweit. Lokale Überschreibungen bleiben bestehen. Richtwerte vor dem Druck prüfen.";
     details->ChangeValue(work_label(s.str()));details->ShowPosition(0);Layout();
+}
+
+void Workspace::persist(){
+    if(checkpoint.empty() || state=="stale") return;
+    try {
+        Json j=describe();
+        j["version"]=2;
+        j["stamp"]=checkpoint_stamp;
+        j["history"]=history;
+        j["preset"]=preset;
+        j["before"]=before;
+        j["plate"]=source_plate;
+        const auto path=journal();
+        std::filesystem::create_directories(path.parent_path());
+        auto tmp=path;tmp+=work_uuid()+".tmp";
+        std::ofstream out(tmp,std::ios::binary);
+        out<<j.dump();
+        out.close();
+        if(!out) throw std::runtime_error("Checkpoint write failed");
+        std::filesystem::rename(tmp,path);
+    } catch(const std::exception&){error="Auftragszustand konnte nicht gespeichert werden.";}
+}
+
+void Workspace::restore(){
+    require(state=="idle" && !worker.valid(),"Wiederaufnahme nur in einer frischen Sitzung.");
+    const auto path=journal();
+    require(std::filesystem::is_regular_file(path) && std::filesystem::file_size(path)<4194304,"Kein gültiger Auftrag gespeichert.");
+    std::ifstream in(path,std::ios::binary);
+    Json j;in>>j;
+    const auto file=text(j,"restoreProject");
+    require(j.at("version")==2 && !file.empty() && !text(j,"stamp").empty() &&
+            text(j,"stamp")==file_stamp(file),"Projektdatei fehlt oder wurde verändert.");
+    require(into_u8(p.get_project_filename(".3mf"))==file &&
+        p.get_partplate_list().get_curr_plate_index()==j.at("plate").get<int>() && !p.is_project_dirty(),
+        "Bitte unveränderte Arbeitsdatei öffnen und Platte "+std::to_string(j.at("plate").get<int>()+1)+" auswählen: "+file);
+    const auto saved_goal=text(j,"goal");
+    const auto g=std::find_if(work_goals.begin(),work_goals.end(),[&](const auto& pair){return pair.first==saved_goal;});
+    require(g!=work_goals.end(),"Ungültiges Ziel");
+    auto& config=*mcp_control_tab(Preset::TYPE_PRINT).get_config();
+    read_limits(wxGetApp().preset_bundle->full_config_secure());
+    auto initial=j.at("before").get<std::map<std::string,std::string>>();
+    const std::set<std::string> allowed={"wall_loops","layer_height","top_shell_layers","sparse_infill_density","precise_outer_wall"};
+    auto verify=[&](const Json& list){
+        require(list.is_array() && list.size()<=5,"Ungültige Änderungsliste");
+        for(const auto& e:list) {
+            require(allowed.count(text(e,"key")) && config.has(text(e,"key")),"Ungültige Option");
+            for(const auto k:{"before","after"}) {
+                auto value=text(e,k);
+                require(value.size()<=40 && value.find_first_not_of("0123456789.%+-eE")==std::string::npos,"Ungültiger Prozesswert");
+            }
+            text(e,"reason");
+        }
+    };
+    verify(j.at("changes"));
+    require(j.at("history").is_array() && j.at("history").size()<=20,"Ungültiger Verlauf");
+    for(const auto& row:j.at("history")) verify(row.at("edits"));
+    auto expected=initial;
+    const auto previous=text(j,"state");
+    if(previous=="applied") for(const auto& e:j.at("changes")) expected[text(e,"key")]=text(e,"after");
+    for(const auto& pair:expected)
+        require(allowed.count(pair.first) && config.has(pair.first) && config.opt_serialize(pair.first)==pair.second,
+                "Gespeicherte Prozesswerte passen nicht zum Projekt.");
+    auto token=text(j,"id");
+    require(token.size()==36 && token.find_first_not_of("0123456789abcdef-")==std::string::npos,"Ungültige ID");
+    auto& metric=j.at("areasMm2");
+    areas.area=metric.at("surface").get<double>();areas.bed=metric.at("contact").get<double>();areas.steep=metric.at("steep").get<double>();
+    areas.blocks=j.at("blocks").get<size_t>();areas.hits=j.at("cacheHits").get<size_t>();areas.saved=j.at("checkpointSaved").get<bool>();
+    source_plate=j.at("plate").get<int>();before=initial;goal=saved_goal;goals->SetSelection(int(g-work_goals.begin()));
+    preset=wxGetApp().preset_bundle->prints.get_edited_preset().name;
+    checkpoint=text(j,"checkpoint");checkpoint_file=file;checkpoint_stamp=text(j,"stamp");
+    history=j.at("history");id=token;edits=j.at("changes");copy=j.at("workingCopy").get<std::string>();
+    backup=j.at("backup").get<std::string>();comparison=j.at("comparison");
+    fingerprint=history_guard=identity();
+    progress=std::make_shared<WorkProgress>();progress->percent=j.at("progress").get<int>();
+    state=previous=="running"?"paused":previous;
+    if(state!="applied" && state!="ready" && state!="undone" && state!="paused") state="paused";
+    const auto interrupted=j.value("phase",std::string{});
+    if(!interrupted.empty()) {
+        require((interrupted=="baseline" && state=="ready") || (interrupted=="candidate" && state=="applied"),
+                "Vergleichsphase ist ungültig.");
+        phase=interrupted=="baseline"?"baseline":"candidate";
+        try {start_trial();} catch(...) {phase.clear();child.clear();render();throw;}
+    }
+    emit("workspace.restored",{{"id",id}});
+}
+
+void Workspace::undo_last(){
+    require(history_guard==identity(),"Projekt geändert. Rücknahme würde andere Änderungen überschreiben.");
+    const auto row=history.back();
+    edits=row.at("edits");id=text(row,"id");goal=text(row,"goal");
+    preset=wxGetApp().preset_bundle->prints.get_edited_preset().name;
+    backup=text(row,"backup");copy=text(row,"copy");
+    fingerprint=history_guard;state="applied";
+    commit(true);
+    history.erase(history.end()-1);
+    comparison=Json::object();
+    checkpoint_file=backup;
+    checkpoint_stamp=file_stamp(backup);
+    before.clear();
+    auto& config=*mcp_control_tab(Preset::TYPE_PRINT).get_config();
+    for(const auto key:{"layer_height","wall_loops","sparse_infill_density","top_shell_layers","precise_outer_wall"})
+        if(config.has(key)) before[key]=config.opt_serialize(key);
+    for(size_t i=0;i<work_goals.size();++i) if(goal==work_goals[i].first) goals->SetSelection(int(i));
+}
+
+void Workspace::start_trial(){
+    const auto plate=plate_state(p);
+    const auto job=start_slice(p,{{"plateIndex",plate.at("selectedIndex")},{"expectedPlateRevision",plate.at("plateRevision")}});
+    child=text(job,"jobId");
+    timer.Start(125);
+    emit("comparison.started",{{"phase",phase},{"jobId",child}});
+}
+
+void Workspace::compare_step(){
+    auto* job=slice_jobs.find(child);
+    if(!job) throw RpcError("STALE_REFERENCE","Slicing-Auftrag ist abgelaufen.");
+    if(job->worker_pending || p.background_process().running() || p.is_any_job_running()) return;
+    if(job->state!="succeeded" || job->result_id!=slice_result.id || !result_current(p) || identity()!=fingerprint)
+        throw RpcError("STALE_REFERENCE","Slicing abgebrochen, fehlgeschlagen oder Projekt geändert. "+job->error_message);
+    auto* plate=p.get_partplate_list().get_curr_plate();
+    const auto& stats=plate->fff_print()->print_statistics();
+    const double seconds=plate->get_slice_result()->print_statistics.modes[0].time;
+    const double grams=stats.total_weight;
+    require(std::isfinite(seconds) && seconds>0 && std::isfinite(grams) && grams>0,"Keine belastbaren Slicing-Daten.");
+    comparison[phase]={{"seconds",seconds},{"grams",grams},{"toolchanges",stats.total_toolchanges},{"reused",job->reused}};
+    if(phase=="baseline"){
+        auto* canvas=p.get_view3D_canvas3D();
+        if(canvas && (canvas->is_dragging() || canvas->get_gizmos_manager().is_in_editing_mode())) return;
+        commit(false);
+        phase="candidate";
+        render();
+        persist();
+        start_trial();
+    } else {
+        const double dt=seconds-comparison.at("baseline").at("seconds").get<double>();
+        const double dg=grams-comparison.at("baseline").at("grams").get<double>();
+        comparison["deltaSeconds"]=dt;comparison["deltaGrams"]=dg;
+        comparison["recommendation"]=goal=="time"?(dt<0?"B ist schneller.":"A ist mindestens gleich schnell."):
+            goal=="material"?(dg<0?"B spart Material.":"A benötigt höchstens gleich viel Material."):
+            (dt<0 && dg<0?"B spart Zeit und Material. Qualität prüfen.":"Qualität und Belastbarkeit am Bauteil prüfen.");
+        phase.clear();child.clear();
+        emit("comparison.finished",comparison);
+    }
+    persist();render();
 }

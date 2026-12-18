@@ -29,7 +29,7 @@
 #include "libslic3r/BoundingBox.hpp"
 #include "nlohmann/json.hpp"
 #include <wx/dialog.h>
-#include <wx/glcanvas.h>
+#include <wx/aui/aui.h>
 #include <wx/wx.h>
 #include <wx/scrolwin.h>
 #include <boost/uuid/detail/sha1.hpp>
@@ -1538,29 +1538,24 @@ Json execute(Plater& plater, const std::string& method, const Json& params) {
 }
 
 void McpTools::add_workspace(Plater& p) {
-    auto* canvas=p.get_view3D_canvas3D();
-    if(!canvas || !canvas->get_wxglcanvas()) return;
-    wxWindow* view=canvas->get_wxglcanvas()->GetParent();
-    while(view && view!=&p) {
-        auto* parent=view->GetParent();
-        if(!parent || parent==&p) return;
-        auto* layout=dynamic_cast<wxBoxSizer*>(parent->GetSizer());
-        if(layout && layout->GetOrientation()==wxHORIZONTAL && layout->GetItem(view) && layout->GetItemCount()>=3) {
-            auto* panel=new Workspace(parent,p);
-            auto* toggle=new wxButton(parent,wxID_ANY,"KI",wxDefaultPosition,wxDefaultSize,wxBU_EXACTFIT);
-            layout->Add(toggle,0,wxTOP|wxRIGHT,parent->FromDIP(4));
-            layout->Add(panel,0,wxEXPAND);
-            panel->Show(wxGetApp().app_config->get_bool("mcp_advisor_visible"));
-            toggle->Bind(wxEVT_BUTTON,[parent,panel](wxCommandEvent&){
-                panel->Show(!panel->IsShown());
-                wxGetApp().app_config->set_bool("mcp_advisor_visible",panel->IsShown());
-                parent->Layout();
-            });
-            parent->Layout();
-            return;
-        }
-        view=parent;
-    }
+    auto* manager=wxAuiManager::GetManager(&p);
+    if(!manager || (workspace && &workspace->p==&p)) return;
+    auto& pane=manager->GetPane("main");
+    auto* parent=pane.IsOk()?pane.window:nullptr;
+    auto* layout=parent?dynamic_cast<wxBoxSizer*>(parent->GetSizer()):nullptr;
+    if(!layout || layout->GetOrientation()!=wxHORIZONTAL) return;
+    auto* panel=new Workspace(parent,p);
+    auto* toggle=new wxButton(parent,wxID_ANY,"KI",wxDefaultPosition,wxDefaultSize,wxBU_EXACTFIT);
+    toggle->SetToolTip(work_label("Druckassistent ein- oder ausblenden"));
+    layout->Add(toggle,0,wxTOP|wxRIGHT,parent->FromDIP(4));
+    layout->Add(panel,0,wxEXPAND);
+    panel->Show(wxGetApp().app_config->get_bool("mcp_advisor_visible"));
+    toggle->Bind(wxEVT_BUTTON,[parent,panel](wxCommandEvent&){
+        panel->Show(!panel->IsShown());
+        wxGetApp().app_config->set_bool("mcp_advisor_visible",panel->IsShown());
+        parent->Layout();
+    });
+    parent->Layout();
 }
 
 bool McpTools::defer_events(const Json& args,const Json& result,std::function<void(Json)> complete) {

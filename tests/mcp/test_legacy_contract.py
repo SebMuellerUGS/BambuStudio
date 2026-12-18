@@ -46,7 +46,8 @@ class LegacyContractTest(unittest.TestCase):
         tools = {t["name"]: t for t in self.actual}
         fields = tools["workspace_control"]["inputSchema"]["properties"]
         self.assertEqual(set(fields["goal"]["enum"]), {"strength", "time", "material", "surface", "accuracy", "auto"})
-        self.assertEqual(set(fields["confirm"]["enum"]), {"APPLY_SETTINGS", "UNDO_SETTINGS"})
+        self.assertEqual(set(fields["confirm"]["enum"]), {"APPLY_SETTINGS", "UNDO_SETTINGS", "COMPARE_COPY"})
+        self.assertTrue({"compare", "restore", "undo"}.issubset(fields["action"]["enum"]))
         calls = tools["workspace_batch"]["inputSchema"]["properties"]["calls"]
         self.assertEqual(calls["maxItems"], 12)
         for name in calls["items"]["properties"]["name"]["enum"]:

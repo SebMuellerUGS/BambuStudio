@@ -3943,7 +3943,7 @@
   {
     "name": "workspace_control",
     "method": "workspace.control",
-    "description": "Start a local analysis with goal, query status, pause by id or resume. Refine replaces the preview with 1–5 numeric edits with reasons and returns a fresh id. Apply or undo with matching id and confirmation. Global process changes in a separate project, no print.",
+    "description": "Local print advisor. Start by goal. Compare with current id and COMPARE_COPY to slice the original, activate a working copy and slice the proposal. The copy stays active. Restore a saved session from its exact restoreProject and plate. Apply with APPLY_SETTINGS. Undo uses undoId and UNDO_SETTINGS, including after a new analysis. No print starts.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3956,7 +3956,9 @@
             "resume",
             "refine",
             "apply",
-            "undo"
+            "undo",
+            "compare",
+            "restore"
           ]
         },
         "goal": {
@@ -3979,7 +3981,8 @@
           "type": "string",
           "enum": [
             "APPLY_SETTINGS",
-            "UNDO_SETTINGS"
+            "UNDO_SETTINGS",
+            "COMPARE_COPY"
           ]
         },
         "edits": {
