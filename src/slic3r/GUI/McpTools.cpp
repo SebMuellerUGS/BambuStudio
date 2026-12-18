@@ -1639,7 +1639,13 @@ void McpTools::set_active(bool active) {
     if (active) return;
     if (!was_active) return;
     ++mcp_domain_generation;
-    if(workspace) { workspace->waiting.clear(); workspace->snapshots.clear(); workspace->events=Json::array(); workspace->seq=0; }
+    if(workspace) {
+        // Answer waiting event requests with a reset instead of leaving them open.
+        const Json reset={{"cursor",0},{"events",Json::array()},{"reset",true}};
+        for(auto& pending:workspace->waiting)
+            if(pending.complete) pending.complete({{"content",Json::array({{{"type","text"},{"text",reset.dump()}}})},{"structuredContent",reset}});
+        workspace->waiting.clear(); workspace->snapshots.clear(); workspace->events=Json::array(); workspace->seq=0;
+    }
     for (auto& batch : slice_batches)
         if (!batch.completion_observed) {
             batch.cancel_requested = true;

@@ -4,19 +4,25 @@ const std::vector<std::pair<std::string,std::string>> work_goals={
     {"auto","Automatische Optimierung"},{"strength","Maximale Stabilität"},
     {"surface","Maximale Oberflächenqualität"},{"time","Minimale Druckzeit"},
     {"material","Minimaler Materialverbrauch"},{"accuracy","Maximale Maßhaltigkeit"}};
+// Process keys the advisor reads, proposes and restores. Brim and bridge keys added for adhesion and bridge rules.
+const std::vector<std::string> work_keys={"wall_loops","layer_height","top_shell_layers","precise_outer_wall","sparse_infill_density",
+    "brim_type","brim_width","bridge_flow","bridge_speed"};
 struct WorkPart {
     std::shared_ptr<const TriangleMesh> mesh;
     Transform3d transform;
     double bed;
+    size_t group=0;   // object instance on the plate, for the adhesion rule
 };
 struct WorkProgress { std::atomic<bool> pause{false}; std::atomic<int> percent{0}; };
 struct WorkAreas {
     double area=0, bed=0, steep=0;
     size_t blocks=0,hits=0;
     bool paused=false,saved=false;
+    std::vector<double> group_bed;   // bed contact per object instance
 };
-WorkAreas measure_parts(const std::vector<WorkPart>& parts,std::shared_ptr<WorkProgress> progress,std::filesystem::path dir) {
+WorkAreas measure_parts(const std::vector<WorkPart>& parts,std::shared_ptr<WorkProgress> progress,std::filesystem::path dir,size_t groups) {
     WorkAreas sum;
+    sum.group_bed.assign(groups,0.);
     std::error_code ec;
     std::filesystem::create_directories(dir,ec);
     auto history=dir/"areas-v1.tsv";
@@ -50,7 +56,7 @@ WorkAreas measure_parts(const std::vector<WorkPart>& parts,std::shared_ptr<WorkP
         const double sign=part.transform.linear().determinant()<0?-1.:1.;
         for(size_t start=0;start<mesh.indices.size();start+=32768) {
             if(progress->pause.load()){sum.paused=true;save();return sum;}
-            const auto end=std::min(start+32768,mesh.indices.size());
+            const auto end=(std::min)(start+32768,mesh.indices.size());
             boost::uuids::detail::sha1 digest;
             digest.process_bytes(part.transform.matrix().data(),16*sizeof(double));
             digest.process_bytes(&part.bed,sizeof(double));
@@ -76,12 +82,13 @@ WorkAreas measure_parts(const std::vector<WorkPart>& parts,std::shared_ptr<WorkP
                     double len=n.norm();
                     if(len<=1e-12) continue;
                     a.area+=len/2;
-                    if(std::max({std::abs(x.z()-part.bed),std::abs(y.z()-part.bed),std::abs(z.z()-part.bed)})<=.05) a.bed+=len/2;
+                    if((std::max)({std::abs(x.z()-part.bed),std::abs(y.z()-part.bed),std::abs(z.z()-part.bed)})<=.05) a.bed+=len/2;
                     else if(sign*n.z()/len<=-.7071067811865475) a.steep+=len/2;
                 }
                 if(cache.size()<100000) cache.emplace(key,a);
             }
             sum.area+=a.area;sum.bed+=a.bed;sum.steep+=a.steep;
+            if(part.group<sum.group_bed.size()) sum.group_bed[part.group]+=a.bed;
             ++sum.blocks; done+=end-start; progress->percent=int(100*done/total);
             if(WorkClock::now()-checkpoint>std::chrono::seconds(3)){save();checkpoint=WorkClock::now();}
         }
@@ -131,6 +138,12 @@ struct Workspace : wxScrolledWindow {
     std::map<std::string,std::string> before;
     double nozzle=0,low=0,high=0;
     uint64_t seq=0;
+    int reported_percent=-1;
+    struct WorkGroup {std::string name; double height=0;};
+    std::vector<WorkGroup> groups;
+    bool warp_prone=false;
+    std::string place_working_copy() const;
+    void prune_checkpoints(const boost::filesystem::path& directory) const;
     bool locked=false;
     struct Pending {WorkClock::time_point until; std::function<void(Json)> complete;};
     std::vector<Pending> waiting;
@@ -180,9 +193,9 @@ struct Workspace : wxScrolledWindow {
             for(double d:diam->values) if(d>0 && (!nozzle || d<nozzle)) nozzle=d;
         low=nozzle*.25;high=nozzle*.70;
         if(auto* mins=full.option<ConfigOptionFloats>("min_layer_height"))
-            for(double d:mins->values) if(d>0) low=std::max(low,d);
+            for(double d:mins->values) if(d>0) low=(std::max)(low,d);
         if(auto* maxs=full.option<ConfigOptionFloats>("max_layer_height"))
-            for(double d:maxs->values) if(d>0) high=std::min(high,d);
+            for(double d:maxs->values) if(d>0) high=(std::min)(high,d);
     }
     void start(std::string choice,bool continuing=false) {
         require(!worker.valid() && p.printer_technology()==ptFFF && !p.only_gcode_mode() && !p.is_gcode_3mf(),"Editable idle FFF project required");
@@ -191,13 +204,16 @@ struct Workspace : wxScrolledWindow {
         auto* plate=plates.get_plate(pi);
         require(plate && !plate->is_locked(),"Select an unlocked plate");
         std::vector<WorkPart> parts;
+        std::vector<WorkGroup> found;
         for(size_t oi=0;oi<p.model().objects.size();++oi){
             const auto* obj=p.model().objects[oi];
             for(size_t ii=0;ii<obj->instances.size();++ii){
                 const auto* instance=obj->instances[ii];
                 if(!obj->printable || !instance->printable || plates.find_instance(int(oi),int(ii))!=pi) continue;
+                const size_t group=found.size();
+                found.push_back({obj->name,obj->instance_bounding_box(ii).size().z()});
                 for(const auto* v:obj->volumes) if(v->is_model_part() && v->mesh_ptr() && v->mesh().facets_count())
-                    parts.push_back({v->get_mesh_shared_ptr(),instance->get_matrix()*v->get_matrix(),plate->get_bounding_box().min.z()});
+                    parts.push_back({v->get_mesh_shared_ptr(),instance->get_matrix()*v->get_matrix(),plate->get_bounding_box().min.z(),group});
             }
         }
         require(!parts.empty(),"Keine druckbare Geometrie auf der Platte.");
@@ -219,15 +235,22 @@ struct Workspace : wxScrolledWindow {
             checkpoint=next_checkpoint;
             checkpoint_file=file.string();
             checkpoint_stamp=file_stamp(checkpoint_file);
-
+            prune_checkpoints(directory);
         }
         auto mark=identity();
         std::map<std::string,std::string> values;
-        for(const char* key:{"wall_loops","layer_height","top_shell_layers","precise_outer_wall","sparse_infill_density"})
+        for(const auto& key:work_keys)
             if(config.has(key)) values[key]=config.opt_serialize(key);
         read_limits(full);
+        warp_prone=false;
+        if(auto* types=full.option<ConfigOptionStrings>("filament_type"))
+            for(const auto& type:types->values)
+                for(const char* prone:{"ASA","ABS","PC","PA","PA-CF","PA6","PAHT","PET-CF"})
+                    if(boost::algorithm::istarts_with(type,prone)) warp_prone=true;
         auto task=std::make_shared<WorkProgress>();
-        worker=std::async(std::launch::async,measure_parts,std::move(parts),task,std::filesystem::u8path(data_dir())/"mcp_advisor");
+        const size_t group_count=found.size();
+        worker=std::async(std::launch::async,measure_parts,std::move(parts),task,std::filesystem::u8path(data_dir())/"mcp_advisor",group_count);
+        groups=std::move(found);reported_percent=-1;
         source_plate=pi;progress=task;goal=choice;state="running";id=work_uuid();before=std::move(values);
         fingerprint=std::move(mark);preset=wxGetApp().preset_bundle->prints.get_edited_preset().name;
         areas={};edits=Json::array();copy.clear();backup.clear();error.clear();
@@ -242,17 +265,28 @@ struct Workspace : wxScrolledWindow {
         auto candidate=wxGetApp().preset_bundle->full_config_secure();
         Json next=Json::array();
         std::set<std::string> keys;
+        auto store=[&](const std::string& k,const std::string& value,const std::string& why){
+            candidate.set_deserialize_strict(k,value);
+            auto changed=candidate.opt_serialize(k);
+            if(changed!=before.at(k)) next.push_back({{"key",k},{"before",before.at(k)},{"after",changed},{"reason",why}});
+        };
         auto put=[&](std::string k,double x,std::string why){
             require(before.count(k) && keys.insert(k).second && !why.empty(),"Unknown or repeated key");
             bool ok=k=="layer_height"?nozzle>0 && x>=low && x<=high:
                 k=="sparse_infill_density"?x>=0 && x<=100:k=="precise_outer_wall"?x==0 || x==1:
+                k=="brim_width"?x>=0 && x<=20:k=="bridge_flow"?x>=0.5 && x<=2:k=="bridge_speed"?x>=1 && x<=100:
                 x==std::floor(x) && x>=1 && x<=20;
             require(ok && std::isfinite(x),"Value outside advisor range");
             std::ostringstream out; out.imbue(std::locale::classic());out<<x;
             if(k=="sparse_infill_density") out<<'%';
-            candidate.set_deserialize_strict(k,out.str());
-            auto changed=candidate.opt_serialize(k);
-            if(changed!=before.at(k)) next.push_back({{"key",k},{"before",before.at(k)},{"after",changed},{"reason",why}});
+            // Per-extruder lists (e.g. bridge_speed "50,50,50") keep their length.
+            std::string value=out.str(),list=value;
+            for(size_t n=std::count(before.at(k).begin(),before.at(k).end(),',');n>0;--n) list+=","+value;
+            store(k,list,why);
+        };
+        auto put_text=[&](const std::string& k,const std::string& value,const std::string& why){
+            require(before.count(k) && keys.insert(k).second && !why.empty(),"Unknown or repeated key");
+            store(k,value,why);
         };
         if(custom) {
             for(const auto& item:*custom) put(text(item,"key"),item.at("value").get<double>(),text(item,"reason"));
@@ -263,7 +297,8 @@ struct Workspace : wxScrolledWindow {
                 std::istringstream s(before.at(k));s.imbue(std::locale::classic());
                 double x=0; if(!(s>>x)) return -1.;
                 if(s.peek()=='%') s.get();
-                return s.peek()==std::char_traits<char>::eof()?x:-1.;
+                // Per-extruder lists: the first entry counts.
+                return s.peek()==std::char_traits<char>::eof() || s.peek()==','?x:-1.;
             };
             const double wall=read("wall_loops"),fill=read("sparse_infill_density"),layer=read("layer_height"),top=read("top_shell_layers");
             const bool steep=areas.steep>areas.area*.12;
@@ -293,6 +328,37 @@ struct Workspace : wxScrolledWindow {
                 }
                 if(read("precise_outer_wall")==0) put("precise_outer_wall",1,"Präzise Außenkontur aktivieren. Passungen am Probedruck messen.");
             }
+            // Adhesion: a small bed contact compared with the height lets the first layer lift (corners, ASA/ABS warping).
+            if(before.count("brim_type") && before.count("brim_width")) {
+                const double contact_limit=warp_prone?400.:150.,ratio_limit=warp_prone?1.0:1.5;
+                double worst=0;size_t worst_group=0;
+                for(size_t g=0;g<groups.size() && g<areas.group_bed.size();++g){
+                    const double height=groups[g].height,contact=areas.group_bed[g];
+                    if(height<=0) continue;
+                    const double ratio=height/std::sqrt((std::max)(contact,1.));
+                    const double risk=(contact<contact_limit?1.:0.)+ratio/ratio_limit;
+                    if(risk>=1. && risk>worst){worst=risk;worst_group=g;}
+                }
+                if(worst>0){
+                    const double width=warp_prone?8.:5.;
+                    std::ostringstream why;why.imbue(std::locale::classic());
+                    why<<std::fixed<<std::setprecision(0)<<"Kleine Auflage bei \""<<groups[worst_group].name<<"\" ("
+                       <<areas.group_bed[worst_group]<<" mm² auf "<<groups[worst_group].height<<" mm Höhe)"
+                       <<(warp_prone?". ASA/ABS verzieht sich leicht":"")<<". Ein Rand hält die erste Schicht am Bett.";
+                    const auto type=before.at("brim_type");
+                    if(type!="outer_only" && type!="outer_and_inner") put_text("brim_type","outer_only",why.str());
+                    if(read("brim_width")<width) put("brim_width",width,"Randbreite für sichere Haftung"+std::string(warp_prone?" bei ASA/ABS.":"."));
+                }
+            }
+            // Bridges and overhangs: Seb's values 1.6 / 10 mm/s for denser, slower bridge lines and smoother undersides.
+            if(goal!="time" && goal!="material" && areas.area>0 && (areas.steep>areas.area*.03 || areas.steep>100.)){
+                std::ostringstream why;why.imbue(std::locale::classic());
+                why<<std::fixed<<std::setprecision(0)<<"Brücken und Überhänge erkannt ("<<areas.steep<<" mm²). ";
+                if(before.count("bridge_flow") && read("bridge_flow")>=0 && read("bridge_flow")<1.6)
+                    put("bridge_flow",1.6,why.str()+"Mehr Material pro Brückenlinie schließt Lücken an der Unterseite.");
+                if(before.count("bridge_speed") && read("bridge_speed")>10)
+                    put("bridge_speed",10,why.str()+"Langsame Brücken hängen weniger durch.");
+            }
         }
         require(candidate.validate().empty(),"Ungültige Profilkombination.");
         edits=std::move(next);
@@ -311,12 +377,8 @@ struct Workspace : wxScrolledWindow {
             values[key]=e.at(reverse?"before":"after");
         }
         if(!reverse){
-            const auto dir=boost::filesystem::path(data_dir())/"mcp_workspace";
-            boost::filesystem::create_directories(dir);
-            auto work=dir/("KI-"+id+".3mf");
-            require(!boost::filesystem::exists(work),"Neue Analyse erforderlich");
             backup=mcp_write_project_backup(p);
-            copy=work.string();
+            copy=place_working_copy();
         }
         try {
             mcp_process_settings_update(p,{{"expectedPreset",preset},{"values",values}});
@@ -412,7 +474,11 @@ void Workspace::tick(){
                 }
             } catch(const std::exception& e){state="failed";error=e.what();}
             persist();render();emit("analysis."+state,{{"id",id}});
-        } else if(gauge->GetValue()!=percent){gauge->SetValue(percent);emit("analysis.progress",{{"id",id},{"percent",percent}});}
+        } else if(gauge->GetValue()!=percent){
+            gauge->SetValue(percent);
+            // Report in 10 % steps so the 96-event buffer is not flooded during long analyses.
+            if(percent/10!=reported_percent/10){reported_percent=percent;emit("analysis.progress",{{"id",id},{"percent",percent}});}
+        }
     }
     deliver(false);
     if(!worker.valid() && phase.empty() && waiting.empty()) timer.Stop();
@@ -436,7 +502,7 @@ Json workspace_call(Plater& p,const std::string& name,const Json& a){
     }
     if(p.is_loading_project()) throw RpcError("BUSY","Loading project");
     Json now={{"app",app_state(p)},{"model",model_state(p)},{"workspace",w.describe()},
-        {"process",mcp_process_settings_get(p,{{"keys",{"wall_loops","layer_height","sparse_infill_density","top_shell_layers","precise_outer_wall"}}}).at("values")}};
+        {"process",mcp_process_settings_get(p,{{"keys",work_keys}}).at("values")}};
     auto base=a.value("base",std::string{});
     auto& cache=w.snapshots;
     auto it=std::find_if(cache.begin(),cache.end(),[&](const auto& x){return x.first==base;});
@@ -543,7 +609,8 @@ void Workspace::render(){
     }
     if(!edits.empty()){
         static const std::map<std::string,std::string> names={{"wall_loops","Wandlinien"},{"top_shell_layers","Decklagen"},
-            {"layer_height","Schichthöhe (mm)"},{"sparse_infill_density","Fülldichte"},{"precise_outer_wall","Präzise Außenwand"}};
+            {"layer_height","Schichthöhe (mm)"},{"sparse_infill_density","Fülldichte"},{"precise_outer_wall","Präzise Außenwand"},
+            {"brim_type","Randart"},{"brim_width","Randbreite (mm)"},{"bridge_flow","Brückenflussrate"},{"bridge_speed","Brückengeschwindigkeit (mm/s)"}};
         s<<"\nVORHER  →  NACHHER\n";
         for(const auto& e:edits) s<<"\n"<<names.at(text(e,"key"))<<"\n"<<text(e,"before")<<"  →  "<<text(e,"after")<<"\n"<<text(e,"reason")<<"\n";
     } else if(state=="ready") s<<"\nKeine Änderung empfohlen.\n";
@@ -554,6 +621,47 @@ void Workspace::render(){
     if(!copy.empty()) s<<"\nArbeitskopie\n"<<copy<<"\nSicherung\n"<<backup<<"\n";
     s<<"\nAnalyse der aktuellen Platte. Prozessänderungen gelten projektweit. Lokale Überschreibungen bleiben bestehen. Richtwerte vor dem Druck prüfen.";
     details->ChangeValue(work_label(s.str()));details->ShowPosition(0);Layout();
+}
+
+// Working copy beside the opened project (e.g. "Probegelenk_KI.3mf"), so Ctrl+S keeps saving where the user works.
+// Unsaved projects or folders without write access fall back to <data_dir>/mcp_workspace.
+std::string Workspace::place_working_copy() const {
+    boost::filesystem::path folder,stem;
+    const auto current=into_u8(p.get_project_filename(".3mf"));
+    if(!current.empty()) {
+        const boost::filesystem::path original(current);
+        folder=original.parent_path();
+        stem=original.stem();
+        boost::system::error_code ec;
+        const auto probe=folder/(".bambu-ki-"+work_uuid()+".tmp");
+        { std::ofstream test(probe.string()); if(!test) folder.clear(); }
+        boost::filesystem::remove(probe,ec);
+    }
+    if(folder.empty()) {
+        folder=boost::filesystem::path(data_dir())/"mcp_workspace";
+        stem="KI-"+id;
+    }
+    boost::filesystem::create_directories(folder);
+    std::string base=stem.string();
+    if(!boost::algorithm::ends_with(base,"_KI")) base+="_KI";
+    auto candidate=folder/(base+".3mf");
+    for(int n=2;boost::filesystem::exists(candidate) && n<1000;++n) candidate=folder/(base+"_"+std::to_string(n)+".3mf");
+    require(!boost::filesystem::exists(candidate),"Kein freier Dateiname für die Arbeitskopie.");
+    return candidate.string();
+}
+
+// Keeps the newest 10 analysis starting points ("Start-*.3mf"); the active one is never removed.
+void Workspace::prune_checkpoints(const boost::filesystem::path& directory) const {
+    boost::system::error_code ec;
+    std::vector<std::pair<std::time_t,boost::filesystem::path>> starts;
+    for(boost::filesystem::directory_iterator it(directory,ec),end;!ec && it!=end;it.increment(ec)){
+        const auto name=it->path().filename().string();
+        if(boost::algorithm::starts_with(name,"Start-") && it->path().extension()==".3mf")
+            starts.emplace_back(boost::filesystem::last_write_time(it->path(),ec),it->path());
+    }
+    std::sort(starts.begin(),starts.end(),[](const auto& l,const auto& r){return l.first>r.first;});
+    for(size_t i=10;i<starts.size();++i)
+        if(starts[i].second.string()!=checkpoint_file) boost::filesystem::remove(starts[i].second,ec);
 }
 
 void Workspace::persist(){
@@ -586,23 +694,23 @@ void Workspace::restore(){
     const auto file=text(j,"restoreProject");
     require(j.at("version")==2 && !file.empty() && !text(j,"stamp").empty() &&
             text(j,"stamp")==file_stamp(file),"Projektdatei fehlt oder wurde verändert.");
-    require(into_u8(p.get_project_filename(".3mf"))==file &&
-        p.get_partplate_list().get_curr_plate_index()==j.at("plate").get<int>() && !p.is_project_dirty(),
-        "Bitte unveränderte Arbeitsdatei öffnen und Platte "+std::to_string(j.at("plate").get<int>()+1)+" auswählen: "+file);
+    if(into_u8(p.get_project_filename(".3mf"))!=file ||
+        p.get_partplate_list().get_curr_plate_index()!=j.at("plate").get<int>() || p.is_project_dirty())
+        mcp_fail("INVALID_PARAMS","Bitte unveränderte Arbeitsdatei öffnen und Platte "+std::to_string(j.at("plate").get<int>()+1)+" auswählen: "+file);
     const auto saved_goal=text(j,"goal");
     const auto g=std::find_if(work_goals.begin(),work_goals.end(),[&](const auto& pair){return pair.first==saved_goal;});
     require(g!=work_goals.end(),"Ungültiges Ziel");
     auto& config=*mcp_control_tab(Preset::TYPE_PRINT).get_config();
     read_limits(wxGetApp().preset_bundle->full_config_secure());
     auto initial=j.at("before").get<std::map<std::string,std::string>>();
-    const std::set<std::string> allowed={"wall_loops","layer_height","top_shell_layers","sparse_infill_density","precise_outer_wall"};
+    const std::set<std::string> allowed(work_keys.begin(),work_keys.end());
     auto verify=[&](const Json& list){
-        require(list.is_array() && list.size()<=5,"Ungültige Änderungsliste");
+        require(list.is_array() && list.size()<=work_keys.size(),"Ungültige Änderungsliste");
         for(const auto& e:list) {
             require(allowed.count(text(e,"key")) && config.has(text(e,"key")),"Ungültige Option");
             for(const auto k:{"before","after"}) {
                 auto value=text(e,k);
-                require(value.size()<=40 && value.find_first_not_of("0123456789.%+-eE")==std::string::npos,"Ungültiger Prozesswert");
+                require(value.size()<=80 && value.find_first_not_of("0123456789.%+-eE,abcdefghijklmnopqrstuvwxyz_")==std::string::npos,"Ungültiger Prozesswert");
             }
             text(e,"reason");
         }
@@ -654,7 +762,7 @@ void Workspace::undo_last(){
     checkpoint_stamp=file_stamp(backup);
     before.clear();
     auto& config=*mcp_control_tab(Preset::TYPE_PRINT).get_config();
-    for(const auto key:{"layer_height","wall_loops","sparse_infill_density","top_shell_layers","precise_outer_wall"})
+    for(const auto& key:work_keys)
         if(config.has(key)) before[key]=config.opt_serialize(key);
     for(size_t i=0;i<work_goals.size();++i) if(goal==work_goals[i].first) goals->SetSelection(int(i));
 }
